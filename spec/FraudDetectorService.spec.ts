@@ -2,14 +2,26 @@ import { FraudDetectorService, poissonProbabilityApproximation,
     poissonProbabilityGreaterOrEqual,
     zeroTruncatedProbabilityApproximation, 
     zeroTruncatedProbabilityGreaterThan,
-    zeroTruncatedProbabilityGreaterOrEqual} from '../src/index';
+    zeroTruncatedProbabilityGreaterOrEqual} from '@themost/fraud-detector';
 import { ExpressDataApplication } from '@themost/express';
 import { round } from 'mathjs';
 import { TraceUtils } from '@themost/common';
+import { DataCacheStrategy } from '@themost/data';
+
+declare interface DataCacheStrategyWithFinalize {
+    finalize?: () => Promise<void>;
+}
+
 describe('FraudDetectorService', () => {
     let app: ExpressDataApplication;
     beforeAll(() => {
         app = new ExpressDataApplication();
+    });
+    afterAll(async () => {
+        const service = app.getConfiguration().getStrategy(DataCacheStrategy as any);
+        if (service) {
+            await (service as DataCacheStrategyWithFinalize).finalize?.();
+        }
     });
     it('should create instance', () => {
         const service = new FraudDetectorService(app);

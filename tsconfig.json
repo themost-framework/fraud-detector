@@ -1,7 +1,9 @@
 {
     "$schema": "https://json.schemastore.org/tsconfig",
     "compilerOptions": {
+        "ignoreDeprecations": "6.0",
         "baseUrl": ".",
+        "rootDir": "./src/",
         "outDir": "./dist/",
         "target": "ES2015",
         "module": "ESNext",
@@ -9,13 +11,21 @@
         "esModuleInterop": true,
         "declaration": true,
         "moduleResolution": "node",
-        "declarationDir": "./dist/",
+        "types": [
+            "jest"
+        ],
         "lib": [
             "DOM",
             "ES2017"
-        ]
+        ],
+        "paths": {
+            "@themost/fraud-detector": [
+                "./src"
+            ]
+        }
     },
     "include": [
+        "spec/**/*.ts",
         "src/**/*.ts",
         "src/**/*.d.ts"
     ],
