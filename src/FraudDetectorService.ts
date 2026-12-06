@@ -1,4 +1,5 @@
 import { ApplicationService } from '@themost/common';
+import { SyncSeriesEventEmitter } from '@themost/events';
 import { poissonProbabilityGreaterOrEqual } from './poissonDistribution';
 import { zeroTruncatedProbabilityGreaterOrEqual } from './zeroTruncatedPoissonDistribution';
 
@@ -45,6 +46,20 @@ export declare interface DetectOptions {
 }
 
 /**
+ * The arguments of the `detected` event which is emitted when `detect()` finds spikes
+ */
+export declare interface DetectedEventArgs {
+    /** The name of the configured event, if `detect()` was called with one */
+    event?: string;
+    /** The expected number of occurrences per key that was used (λ) */
+    expected: number;
+    /** The threshold that was used */
+    threshold: number;
+    /** The spikes, ordered from the least probable to the most probable */
+    spikes: Spike[];
+}
+
+/**
  * Detects spikes: keys whose number of occurrences of an event in a time window is much higher than expected.
  *
  * Events are configured in `settings/fraudDetector/events` e.g.
@@ -54,7 +69,15 @@ export declare interface DetectOptions {
  */
 export class FraudDetectorService extends ApplicationService {
 
-    private readonly eventsByName = new Map<string, FraudDetectorEvent>();
+    /**
+     * The configured events by name
+     */
+    public readonly events = new Map<string, FraudDetectorEvent>();
+
+    /**
+     * Emitted synchronously, before `detect()` returns, every time `detect()` finds at least one spike
+     */
+    public readonly detected = new SyncSeriesEventEmitter<DetectedEventArgs>();
 
     constructor(app: any) {
         super(app);
@@ -64,48 +87,21 @@ export class FraudDetectorService extends ApplicationService {
             if (!Array.isArray(events)) {
                 throw new Error('The configuration of fraud detector events must be an array');
             }
-            events.forEach((event) => this.setEvent(event));
+            for (const event of events) {
+                if (event == null || typeof event.name !== 'string' || event.name.length === 0) {
+                    throw new Error('The name of the event must be a non-empty string');
+                }
+                if (!(event.expected > 0)) {
+                    throw new Error(`The expected number of occurrences of event "${event.name}" must be a positive number`);
+                }
+                this.events.set(event.name, { ...event });
+            }
         }
-    }
-
-    /**
-     * The configured events
-     */
-    get events(): FraudDetectorEvent[] {
-        return Array.from(this.eventsByName.values());
-    }
-
-    /**
-     * Returns the configuration of an event or undefined if the event is not configured
-     */
-    getEvent(name: string): FraudDetectorEvent | undefined {
-        return this.eventsByName.get(name);
-    }
-
-    /**
-     * Adds an event or replaces the configuration of an existing event with the same name
-     */
-    setEvent(event: FraudDetectorEvent): this {
-        if (event == null || typeof event.name !== 'string' || event.name.length === 0) {
-            throw new Error('The name of the event must be a non-empty string');
-        }
-        if (!(event.expected > 0)) {
-            throw new Error(`The expected number of occurrences of event "${event.name}" must be a positive number`);
-        }
-        this.eventsByName.set(event.name, { ...event });
-        return this;
-    }
-
-    /**
-     * Removes an event and returns true if the event was configured
-     */
-    removeEvent(name: string): boolean {
-        return this.eventsByName.delete(name);
     }
 
     /**
      * Returns observations whose number of occurrences in a time window is much higher than expected,
-     * ordered from the least probable to the most probable.
+     * ordered from the least probable to the most probable. Emits `detected` when there are spikes.
      * @param observations The number of occurrences per key in the observed time window
      * @param options The detection options or the name of a configured event
      */
@@ -114,7 +110,7 @@ export class FraudDetectorService extends ApplicationService {
         const { threshold = 1e-4, zeroTruncated = true } = detectOptions;
         let expected = detectOptions.expected;
         if (expected == null && detectOptions.event != null) {
-            const event = this.getEvent(detectOptions.event);
+            const event = this.events.get(detectOptions.event);
             if (event == null) {
                 throw new Error(`The event "${detectOptions.event}" is not configured`);
             }
@@ -124,7 +120,7 @@ export class FraudDetectorService extends ApplicationService {
             throw new Error('The expected number of occurrences must be a positive number');
         }
         const probabilityOf = zeroTruncated ? zeroTruncatedProbabilityGreaterOrEqual : poissonProbabilityGreaterOrEqual;
-        return observations
+        const spikes = observations
             .filter((observation) => observation.count > 0 || zeroTruncated === false)
             .map((observation) => {
                 // floating point rounding of 1 - P(X < k) may give a tiny negative number
@@ -133,5 +129,9 @@ export class FraudDetectorService extends ApplicationService {
             })
             .filter((item) => item.probability <= threshold)
             .sort((a, b) => a.probability - b.probability || b.count - a.count);
+        if (spikes.length) {
+            this.detected.emit({ event: detectOptions.event, expected: expected!, threshold, spikes });
+        }
+        return spikes;
     }
 }

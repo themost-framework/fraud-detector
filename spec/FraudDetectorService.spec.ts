@@ -3,7 +3,7 @@ import { FraudDetectorService, poissonProbabilityApproximation,
     zeroTruncatedProbabilityApproximation, 
     zeroTruncatedProbabilityGreaterThan,
     zeroTruncatedProbabilityGreaterOrEqual,
-    Observation} from '@themost/fraud-detector';
+    Observation, DetectedEventArgs} from '@themost/fraud-detector';
 import { ExpressDataApplication } from '@themost/express';
 import { round } from 'mathjs';
 import { TraceUtils } from '@themost/common';
@@ -160,12 +160,12 @@ describe('FraudDetectorService', () => {
             ]);
             configuredApp.useService(FraudDetectorService);
             const service = configuredApp.getService(FraudDetectorService);
-            expect(service.events).toEqual([
+            expect(Array.from(service.events.values())).toEqual([
                 { name: 'not-found', expected: 3 },
                 { name: 'failed-sign-in', expected: 1 }
             ]);
-            expect(service.getEvent('failed-sign-in')).toEqual({ name: 'failed-sign-in', expected: 1 });
-            expect(service.getEvent('unknown')).toBeUndefined();
+            expect(service.events.get('failed-sign-in')).toEqual({ name: 'failed-sign-in', expected: 1 });
+            expect(service.events.get('unknown')).toBeUndefined();
             const cache = configuredApp.getConfiguration().getStrategy(DataCacheStrategy as any);
             if (cache) {
                 await (cache as DataCacheStrategyWithFinalize).finalize?.();
@@ -173,33 +173,29 @@ describe('FraudDetectorService', () => {
         });
 
         it('should have no events without configuration', () => {
-            expect(new FraudDetectorService(app).events).toEqual([]);
+            expect(new FraudDetectorService(app).events.size).toBe(0);
         });
 
-        it('should add, replace and remove events', () => {
-            const service = new FraudDetectorService(app);
-            service.setEvent({ name: 'not-found', expected: 3 }).setEvent({ name: 'failed-sign-in', expected: 1 });
-            // an event with the same name replaces the existing one
-            service.setEvent({ name: 'not-found', expected: 5 });
-            expect(service.events).toEqual([
-                { name: 'not-found', expected: 5 },
-                { name: 'failed-sign-in', expected: 1 }
-            ]);
-            expect(service.removeEvent('not-found')).toBe(true);
-            expect(service.removeEvent('not-found')).toBe(false);
-            expect(service.events).toEqual([{ name: 'failed-sign-in', expected: 1 }]);
-        });
-
-        it('should validate events', () => {
-            const service = new FraudDetectorService(app);
-            expect(() => service.setEvent({ name: '', expected: 3 })).toThrow();
-            expect(() => service.setEvent({ name: 'not-found', expected: 0 })).toThrow();
-            expect(() => service.setEvent({ name: 'not-found' } as any)).toThrow();
-            expect(service.events).toEqual([]);
+        it('should validate configured events', async () => {
+            for (const events of [
+                { name: 'not-found', expected: 3 },
+                [{ name: '', expected: 3 }],
+                [{ name: 'not-found', expected: 0 }],
+                [{ name: 'not-found' }]
+            ]) {
+                const configuredApp = new ExpressDataApplication();
+                configuredApp.getConfiguration().setSourceAt('settings/fraudDetector/events', events);
+                expect(() => new FraudDetectorService(configuredApp)).toThrow();
+                const cache = configuredApp.getConfiguration().getStrategy(DataCacheStrategy as any);
+                if (cache) {
+                    await (cache as DataCacheStrategyWithFinalize).finalize?.();
+                }
+            }
         });
 
         it('should detect spikes of a configured event', () => {
-            const service = new FraudDetectorService(app).setEvent({ name: 'not-found', expected: 3 });
+            const service = new FraudDetectorService(app);
+            service.events.set('not-found', { name: 'not-found', expected: 3 });
             const observations = [
                 { key: '10.0.1.1', count: 2 },
                 { key: '10.0.0.66', count: 15 }
@@ -215,6 +211,53 @@ describe('FraudDetectorService', () => {
             const service = new FraudDetectorService(app);
             expect(() => service.detect([{ key: '10.0.1.1', count: 2 }], 'unknown')).toThrow('The event "unknown" is not configured');
             expect(() => service.detect([{ key: '10.0.1.1', count: 2 }], {})).toThrow();
+        });
+    });
+
+    describe('detected', () => {
+        const observations = [
+            { key: '10.0.1.1', count: 2 },
+            { key: '10.0.0.66', count: 15 },
+            { key: '10.0.0.99', count: 500 }
+        ];
+
+        it('should emit detected when there are spikes', () => {
+            const service = new FraudDetectorService(app);
+            service.events.set('not-found', { name: 'not-found', expected: 3 });
+            const emitted: DetectedEventArgs[] = [];
+            service.detected.subscribe((args) => emitted.push(args));
+            const spikes = service.detect(observations, 'not-found');
+            expect(emitted).toEqual([{ event: 'not-found', expected: 3, threshold: 1e-4, spikes }]);
+            expect(emitted[0].spikes.map((item) => item.key)).toEqual(['10.0.0.99', '10.0.0.66']);
+        });
+
+        it('should emit detected without a configured event', () => {
+            const service = new FraudDetectorService(app);
+            const emitted: DetectedEventArgs[] = [];
+            service.detected.subscribe((args) => emitted.push(args));
+            service.detect(observations, { expected: 3, threshold: 1e-6 });
+            expect(emitted.length).toBe(1);
+            expect(emitted[0].event).toBeUndefined();
+            expect(emitted[0].threshold).toBe(1e-6);
+        });
+
+        it('should not emit detected without spikes', () => {
+            const service = new FraudDetectorService(app);
+            const listener = jest.fn();
+            service.detected.subscribe(listener);
+            service.detect([{ key: '10.0.1.1', count: 2 }], { expected: 3 });
+            service.detect([], { expected: 3 });
+            expect(listener).not.toHaveBeenCalled();
+        });
+
+        it('should unsubscribe from detected', () => {
+            const service = new FraudDetectorService(app);
+            const listener = jest.fn();
+            const subscription = service.detected.subscribe(listener);
+            service.detect(observations, { expected: 3 });
+            subscription.unsubscribe();
+            service.detect(observations, { expected: 3 });
+            expect(listener).toHaveBeenCalledTimes(1);
         });
     });
 });

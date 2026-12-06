@@ -47,6 +47,12 @@ describe('Express Application', () => {
         dataApp.useStrategy(ObservationStorage, RedisObservationAdapter);
         dataApp.useService(FraudDetectorService);
         blocked = new Set<string>();
+        // block the clients of not found spikes
+        dataApp.getService(FraudDetectorService).detected.subscribe(({ event, spikes }) => {
+            if (event === NOT_FOUND) {
+                spikes.forEach((spike) => blocked.add(spike.key));
+            }
+        });
 
         const app = Express();
         // use X-Forwarded-For as client address e.g. behind a reverse proxy
@@ -76,9 +82,9 @@ describe('Express Application', () => {
                     key: client,
                     since: new Date(Date.now() - 60000) // the last minute
                 });
-                const spikes = dataApp.getService(FraudDetectorService).detect([observation], NOT_FOUND);
-                if (spikes.length) {
-                    blocked.add(client);
+                // the subscriber of detected blocks the client
+                dataApp.getService(FraudDetectorService).detect([observation], NOT_FOUND);
+                if (blocked.has(client)) {
                     return res.status(429).set('Retry-After', '60').send('Too Many Requests');
                 }
                 return res.status(404).send('Not Found');

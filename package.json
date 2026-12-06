@@ -59,6 +59,8 @@
     "typescript": "^6.0.3"
   },
   "dependencies": {
-    "mathjs": "^10.0.0"
+    "@themost/events": "^1.5.1",
+    "mathjs": "^10.0.0",
+    "rxjs": "^7.8.2"
   }
 }

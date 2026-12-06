@@ -73,14 +73,38 @@ const spikes = service.detect(observations, 'not-found');
 const spikes = service.detect(observations, { event: 'not-found', threshold: 1e-6 });
 ```
 
-| Member | Description |
-|---|---|
-| `events` | The configured events |
-| `getEvent(name)` | Returns the configuration of an event, or `undefined` when it is not configured |
-| `setEvent({ name, expected })` | Adds an event, or replaces the event with the same name |
-| `removeEvent(name)` | Removes an event, returns `true` if it was configured |
+`events` is a read-only `Map` of the configured events by name. Use it to read or change events at runtime:
+
+```javascript
+service.events.get('not-found'); // { name: 'not-found', expected: 3 }
+service.events.set('failed-sign-in', { name: 'failed-sign-in', expected: 2 });
+```
 
 `detect()` throws an error for an event that is not configured.
+
+### Detected
+
+`detected` is a [`SyncSeriesEventEmitter`](https://github.com/themost-framework/events) of `@themost/events`, which is emitted every time `detect()` finds at least one spike. Subscribe to it once to handle spikes in one place, wherever `detect()` is called:
+
+```javascript
+const service = app.getService(FraudDetectorService);
+const subscription = service.detected.subscribe(({ event, expected, threshold, spikes }) => {
+    if (event === 'not-found') {
+        spikes.forEach((spike) => blockClient(spike.key));
+    }
+});
+// stop handling spikes
+subscription.unsubscribe();
+```
+
+| Property | Description |
+|---|---|
+| `event` | The name of the configured event, if `detect()` was called with one |
+| `expected` | The expected number of occurrences per subject that was used |
+| `threshold` | The threshold that was used |
+| `spikes` | The spikes, ordered from the least probable to the most probable |
+
+Listeners run synchronously, one after the other, before `detect()` returns. An error thrown by a listener is thrown by `detect()`. Start asynchronous work (e.g. sending an alert) inside a listener without awaiting it, and handle its errors there.
 
 ### Options
 
@@ -125,7 +149,7 @@ const observation = await storage.getObservation({
 });
 const spikes = app.getService(FraudDetectorService).detect([observation], 'not-found');
 if (spikes.length) {
-    // e.g. block the client
+    // e.g. block the client, or handle spikes in a subscriber of detected
 }
 ```
 
