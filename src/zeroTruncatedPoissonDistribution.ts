@@ -12,6 +12,10 @@ import { divide, subtract, add, MathType } from 'mathjs';
  * @returns {*} The calculated probability
  */
 function zeroTruncatedProbabilityApproximation(observed: number, expected: number): any {
+    // a zero-truncated distribution has no mass at zero
+    if (observed < 1) {
+        return 0;
+    }
     return divide(poissonProbabilityApproximation(observed, expected),
         subtract(1, poissonProbabilityApproximation(0, expected)));
 }

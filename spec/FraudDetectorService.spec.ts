@@ -2,7 +2,8 @@ import { FraudDetectorService, poissonProbabilityApproximation,
     poissonProbabilityGreaterOrEqual,
     zeroTruncatedProbabilityApproximation, 
     zeroTruncatedProbabilityGreaterThan,
-    zeroTruncatedProbabilityGreaterOrEqual} from '@themost/fraud-detector';
+    zeroTruncatedProbabilityGreaterOrEqual,
+    Observation} from '@themost/fraud-detector';
 import { ExpressDataApplication } from '@themost/express';
 import { round } from 'mathjs';
 import { TraceUtils } from '@themost/common';
@@ -73,5 +74,79 @@ describe('FraudDetectorService', () => {
         // what's the probability to get more than 15 requests
         value = poissonProbabilityGreaterOrEqual(10, 3);
         expect(round(value, 3)).toBe(0.001);
+    });
+
+    it('should calculate probabilities for large number of occurrences', () => {
+        // λ^k and k! overflow for k > 170
+        const value = poissonProbabilityApproximation(500, 3);
+        expect(Number.isNaN(value)).toBe(false);
+        expect(value).toBeGreaterThanOrEqual(0);
+        expect(value).toBeLessThan(1e-300);
+        expect(poissonProbabilityGreaterOrEqual(500, 3)).toBeLessThan(1e-12);
+    });
+
+    it('should calculate zero truncated greater or equal probability', () => {
+        // every observation has at least one occurrence
+        expect(round(zeroTruncatedProbabilityGreaterOrEqual(1, 3), 10)).toBe(1);
+        // P(X >= k | X > 0) = P(X >= k) / (1 - P(X = 0))
+        const value = zeroTruncatedProbabilityGreaterOrEqual(15, 3);
+        expect(value).toBeGreaterThan(0);
+        expect(round(value / 7.06e-7, 2)).toBe(1);
+        expect(zeroTruncatedProbabilityGreaterThan(14, 3)).toBeCloseTo(value, 12);
+    });
+
+    describe('404 responses per client', () => {
+        // a client gets an average of 3 not found responses per minute
+        const expected = 3;
+        let service: FraudDetectorService;
+        let observations: Observation[];
+        beforeAll(() => {
+            service = new FraudDetectorService(app);
+            // 60 regular clients with 1..7 not found responses in the last minute
+            observations = Array.from({ length: 60 }, (_, i) => ({
+                key: `10.0.1.${i + 1}`,
+                count: (i % 7) + 1
+            }));
+            // a client gets 15 not found responses in the last minute
+            observations.push({ key: '10.0.0.66', count: 15 });
+            // a client scans for hidden urls
+            observations.push({ key: '10.0.0.99', count: 500 });
+        });
+
+        it('should find clients with much more than expected 404 responses', () => {
+            const results = service.detect(observations, { expected });
+            expect(results.map((item) => item.key)).toEqual(['10.0.0.99', '10.0.0.66']);
+            results.forEach((item) => {
+                TraceUtils.info(`client ${item.key} got ${item.count} not found responses, probability ${item.probability}`);
+                expect(Number.isNaN(item.probability)).toBe(false);
+                expect(item.probability).toBeGreaterThanOrEqual(0);
+                expect(item.probability).toBeLessThanOrEqual(1e-4);
+            });
+        });
+
+        it('should not flag clients with expected 404 responses', () => {
+            const regular = observations.filter((item) => item.key.startsWith('10.0.1.'));
+            expect(service.detect(regular, { expected })).toEqual([]);
+        });
+
+        it('should use threshold', () => {
+            // P(X >= 7 | X > 0) for λ = 3 is about 0.035
+            const results = service.detect(observations, { expected, threshold: 0.05 });
+            expect(results.some((item) => item.count === 7)).toBe(true);
+            expect(results.some((item) => item.count === 6)).toBe(false);
+        });
+
+        it('should use poisson distribution', () => {
+            const results = service.detect([
+                { key: '10.0.0.66', count: 15 },
+                { key: '10.0.0.67', count: 0 }
+            ], { expected, zeroTruncated: false });
+            expect(results.length).toBe(1);
+            expect(round(results[0].probability / 6.7e-7, 2)).toBe(1);
+        });
+
+        it('should throw error for invalid expected value', () => {
+            expect(() => service.detect(observations, { expected: 0 })).toThrow();
+        });
     });
 });

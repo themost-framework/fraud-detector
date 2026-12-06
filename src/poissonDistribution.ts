@@ -1,4 +1,4 @@
-import {add, multiply, pow, e, divide, factorial, MathType} from 'mathjs';
+import {add, exp, log, lgamma, MathType} from 'mathjs';
 /**
  * Poisson Distribution
  *
@@ -17,8 +17,15 @@ import {add, multiply, pow, e, divide, factorial, MathType} from 'mathjs';
  * @returns {*} The calculated probability
  */
 function poissonProbabilityApproximation (observed: number, expected: number): any {
-    const a: MathType = multiply(pow(expected,observed) ,pow(e, -expected));
-    return divide(a,  factorial(observed));
+    if (observed < 0) {
+        return 0;
+    }
+    if (expected === 0) {
+        return observed === 0 ? 1 : 0;
+    }
+    // compute in log space: λ^k and k! both overflow to Infinity for k > 170
+    // ln p = k * ln(λ) - λ - ln(k!)
+    return exp(observed * log(expected) - expected - lgamma(observed + 1));
 }
 
 
