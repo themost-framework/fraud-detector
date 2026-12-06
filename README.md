@@ -79,10 +79,24 @@ app.use((req, res, next) => {
 });
 ```
 
-Then read the observations of a time window and detect spikes:
+To check a single subject, e.g. the client of the current request, read only its observation with `getObservation()`. It does not read the occurrences of other keys, so it stays fast with thousands of clients:
 
 ```javascript
 const storage = app.getService(ObservationStorage);
+const observation = await storage.getObservation({
+    event: 'not-found',
+    key: req.ip,
+    since: new Date(Date.now() - 60000) // the last minute
+});
+const spikes = app.getService(FraudDetectorService).detect([observation], { expected: 3 });
+if (spikes.length) {
+    // e.g. block the client
+}
+```
+
+To check all subjects at once, e.g. in a scheduled job, read the observations of all keys with `getObservations()`:
+
+```javascript
 const observations = await storage.getObservations({
     event: 'not-found',
     since: new Date(Date.now() - 60000) // the last minute
@@ -95,10 +109,13 @@ await storage.prune(new Date(Date.now() - 3600000));
 | Method | Description |
 |---|---|
 | `add(event, key, count?, timestamp?)` | Records `count` (default: 1) occurrences of an event for a key at `timestamp` (default: now) |
-| `getObservations({ event, since, until? })` | Returns `{ key, count }` per key with occurrences in `[since, until)`. `until` defaults to now |
+| `getObservation({ event, key, since, until? })` | Returns `{ key, count }` of a single key with occurrences in `[since, until)`, with `count: 0` when there are none |
+| `getObservations({ event, since, until? })` | Returns `{ key, count }` per key with occurrences in `[since, until)`. Keys without occurrences are not included |
 | `prune(before)` | Removes occurrences older than `before` |
 
-`MemoryObservationAdapter` keeps occurrences in memory. Use it for testing and single-process applications: occurrences are not shared between processes and are lost on restart. For other cases, use `RedisObservationAdapter` or extend `ObservationStorage` and implement `add()`, `getObservations()` and `prune()`.
+Without `until`, the time window includes all occurrences since `since`, even those recorded in the current millisecond.
+
+`MemoryObservationAdapter` keeps occurrences in memory. Use it for testing and single-process applications: occurrences are not shared between processes and are lost on restart. For other cases, use `RedisObservationAdapter` or extend `ObservationStorage` and implement `add()`, `getObservation()`, `getObservations()` and `prune()`.
 
 ### Redis
 
@@ -139,7 +156,7 @@ The adapter reads [ioredis options](https://redis.github.io/ioredis/interfaces/C
 
 Call `finalize()` to close the connection when the application stops.
 
-The adapter keeps each occurrence as a member of a sorted set per event and key (`<event>:key:<key>`, scored by timestamp), the keys of each event in a set (`<event>:keys`) and the names of events in a set (`events`). `getObservations()` reads all occurrences of the time window, so call `prune()` regularly to keep the sorted sets small. The adapter uses a single redis connection and does not support redis cluster.
+The adapter keeps each occurrence as a member of a sorted set per event and key (`<event>:key:<key>`, scored by timestamp), the keys of each event in a set (`<event>:keys`) and the names of events in a set (`events`). `getObservation()` reads one sorted set and `getObservations()` reads the sorted sets of all keys of an event. Both sum counts inside redis with a Lua script, so occurrences are not transferred, but redis still scans the occurrences of the time window: call `prune()` regularly to keep the sorted sets small. The adapter uses a single redis connection and does not support redis cluster.
 
 ## How it works
 

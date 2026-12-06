@@ -1,5 +1,5 @@
 import { Observation } from './FraudDetectorService';
-import { ObservationQuery, ObservationStorage } from './ObservationStorage';
+import { ObservationKeyQuery, ObservationQuery, ObservationStorage } from './ObservationStorage';
 
 declare interface Occurrence {
     timestamp: number;
@@ -36,21 +36,35 @@ export class MemoryObservationAdapter extends ObservationStorage {
 
     async getObservations(query: ObservationQuery): Promise<Observation[]> {
         const since = query.since.getTime();
-        const until = (query.until || new Date()).getTime();
+        const until = query.until ? query.until.getTime() : Infinity;
         const keys = this.events.get(query.event);
         if (keys == null) {
             return [];
         }
         const results: Observation[] = [];
         for (const [key, occurrences] of keys) {
-            const count = occurrences
-                .filter((item) => item.timestamp >= since && item.timestamp < until)
-                .reduce((sum, item) => sum + item.count, 0);
+            const count = MemoryObservationAdapter.countOf(occurrences, since, until);
             if (count > 0) {
                 results.push({ key, count });
             }
         }
         return results;
+    }
+
+    async getObservation(query: ObservationKeyQuery): Promise<Observation> {
+        const since = query.since.getTime();
+        const until = query.until ? query.until.getTime() : Infinity;
+        const occurrences = this.events.get(query.event)?.get(query.key);
+        return {
+            key: query.key,
+            count: occurrences ? MemoryObservationAdapter.countOf(occurrences, since, until) : 0
+        };
+    }
+
+    private static countOf(occurrences: Occurrence[], since: number, until: number): number {
+        return occurrences
+            .filter((item) => item.timestamp >= since && item.timestamp < until)
+            .reduce((sum, item) => sum + item.count, 0);
     }
 
     async prune(before: Date): Promise<void> {

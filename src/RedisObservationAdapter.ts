@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { Redis, RedisOptions } from 'ioredis';
 import { Observation } from './FraudDetectorService';
-import { ObservationQuery, ObservationStorage } from './ObservationStorage';
+import { ObservationKeyQuery, ObservationQuery, ObservationStorage } from './ObservationStorage';
 
 export declare interface RedisObservationAdapterOptions extends RedisOptions {
     /**
@@ -10,6 +10,19 @@ export declare interface RedisObservationAdapterOptions extends RedisOptions {
      */
     expiresIn?: number;
 }
+
+/**
+ * Returns the sum of counts of the occurrences of the sorted set KEYS[1] with score in [ARGV[1], ARGV[2]].
+ * Each member is <timestamp>:<random>:<count>. Counts are summed in redis, so members are not transferred.
+ */
+const SUM_SCRIPT = `
+local members = redis.call('ZRANGEBYSCORE', KEYS[1], ARGV[1], ARGV[2])
+local sum = 0
+for _, member in ipairs(members) do
+    sum = sum + tonumber(string.match(member, ':(%d+)$'))
+end
+return sum
+`;
 
 /**
  * Removes occurrences older than ARGV[1] from the sorted set KEYS[1]
@@ -95,7 +108,7 @@ export class RedisObservationAdapter extends ObservationStorage {
 
     async getObservations(query: ObservationQuery): Promise<Observation[]> {
         const since = query.since.getTime();
-        const until = (query.until || new Date()).getTime();
+        const until = query.until ? `(${query.until.getTime()}` : '+inf';
         const keys = await this.client.smembers(RedisObservationAdapter.keysOf(query.event));
         if (keys.length === 0) {
             return [];
@@ -103,23 +116,28 @@ export class RedisObservationAdapter extends ObservationStorage {
         const pipeline = this.client.pipeline();
         keys.forEach((key) => {
             // [since, until)
-            pipeline.zrangebyscore(RedisObservationAdapter.occurrencesOf(query.event, key), since, `(${until}`);
+            pipeline.eval(SUM_SCRIPT, 1, RedisObservationAdapter.occurrencesOf(query.event, key), since, until);
         });
         const results = (await pipeline.exec()) || [];
         const observations: Observation[] = [];
         keys.forEach((key, index) => {
-            const [err, members] = results[index];
+            const [err, count] = results[index];
             if (err) {
                 throw err;
             }
-            const count = (members as string[]).reduce((sum, member) => {
-                return sum + parseInt(member.substring(member.lastIndexOf(':') + 1), 10);
-            }, 0);
-            if (count > 0) {
-                observations.push({ key, count });
+            if ((count as number) > 0) {
+                observations.push({ key, count: count as number });
             }
         });
         return observations;
+    }
+
+    async getObservation(query: ObservationKeyQuery): Promise<Observation> {
+        const since = query.since.getTime();
+        const until = query.until ? `(${query.until.getTime()}` : '+inf';
+        const count = await this.client.eval(SUM_SCRIPT, 1,
+            RedisObservationAdapter.occurrencesOf(query.event, query.key), since, until) as number;
+        return { key: query.key, count };
     }
 
     async prune(before: Date): Promise<void> {

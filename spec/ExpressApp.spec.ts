@@ -1,6 +1,13 @@
-import Express from 'express';
+import Express, { NextFunction, Request, Response } from 'express';
 import { Server } from 'http';
 import request from 'superagent';
+import { ExpressDataApplication } from '@themost/express';
+import { DataCacheStrategy } from '@themost/data';
+import { FraudDetectorService, MemoryObservationAdapter, ObservationStorage, RedisObservationAdapter } from '@themost/fraud-detector';
+
+declare interface DataCacheStrategyWithFinalize {
+    finalize?: () => Promise<void>;
+}
 
 function getServerAddress(server: Server) {
     const address = server.address();
@@ -12,25 +19,89 @@ function getServerAddress(server: Server) {
     throw new Error('Server is not listening');
 }
 
+const NOT_FOUND = 'not-found';
+// a client gets an average of 3 not found responses per minute
+const EXPECTED_NOT_FOUND_PER_MINUTE = 3;
+
 describe('Express Application', () => {
 
     let server: Server;
+    let dataApp: ExpressDataApplication;
+    let blocked: Set<string>;
+
+    /**
+     * Sends a request as a client with the given address
+     */
+    function get(path: string, client: string) {
+        return request.get(`${getServerAddress(server)}${path}`)
+            .set('X-Forwarded-For', client)
+            // resolve for every status code, tests check the status
+            .ok(() => true);
+    }
+
     beforeAll(() => {
+        // the application which holds fraud detector services
+        dataApp = new ExpressDataApplication();
+        dataApp.useStrategy(ObservationStorage, RedisObservationAdapter);
+        dataApp.useService(FraudDetectorService);
+        blocked = new Set<string>();
+
         const app = Express();
-        server = app.listen();
+        // use X-Forwarded-For as client address e.g. behind a reverse proxy
+        app.set('trust proxy', true);
+
+        // reject requests of blocked clients
+        app.use((req: Request, res: Response, next: NextFunction) => {
+            if (req.ip && blocked.has(req.ip)) {
+                return res.status(429).set('Retry-After', '60').send('Too Many Requests');
+            }
+            return next();
+        });
+
         app.get('/', (req, res) => {
             res.send('A sample application which demonstrates the use of Express with FraudDetectorService');
         });
-        // handle 404 errors
-        app.use((req, res, next) => {
-            res.status(404).send('Not Found');
+
+        // handle 404 errors: record each not found response and block clients with much more than expected
+        app.use(async (req: Request, res: Response, next: NextFunction) => {
+            try {
+                const client = req.ip || 'unknown';
+                const storage = dataApp.getService(ObservationStorage);
+                await storage.add(NOT_FOUND, client);
+                // check only the client of this request
+                const observation = await storage.getObservation({
+                    event: NOT_FOUND,
+                    key: client,
+                    since: new Date(Date.now() - 60000) // the last minute
+                });
+                const spikes = dataApp.getService(FraudDetectorService).detect([observation], {
+                    expected: EXPECTED_NOT_FOUND_PER_MINUTE
+                });
+                if (spikes.length) {
+                    blocked.add(client);
+                    return res.status(429).set('Retry-After', '60').send('Too Many Requests');
+                }
+                return res.status(404).send('Not Found');
+            } catch (err) {
+                return next(err);
+            }
         });
+
+        server = app.listen();
     });
 
-    afterAll(() => {
-        // Close the server after all tests
-        // Assuming the server instance is stored in a variable
-        server.close();
+    afterEach(async () => {
+        blocked.clear();
+        // start each test with an empty storage
+        await dataApp.getService(ObservationStorage).prune(new Date(Date.now() + 60000));
+    });
+
+    afterAll(async () => {
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+        const cache = dataApp.getConfiguration().getStrategy(DataCacheStrategy as any);
+        if (cache) {
+            await (cache as DataCacheStrategyWithFinalize).finalize?.();
+        }
     });
 
     it('should get index page', () => {
@@ -38,5 +109,44 @@ describe('Express Application', () => {
             .then(res => {
                 expect(res.text).toBe('A sample application which demonstrates the use of Express with FraudDetectorService');
             });
+    });
+
+    it('should get not found for expected 404 requests', async () => {
+        for (let i = 0; i < 5; i++) {
+            const res = await get(`/missing-page-${i}`, '10.0.1.1');
+            expect(res.status).toBe(404);
+        }
+        const res = await get('/', '10.0.1.1');
+        expect(res.status).toBe(200);
+    });
+
+    it('should block client with too many 404 requests', async () => {
+        const statuses: number[] = [];
+        // a client scans for hidden urls
+        for (let i = 0; i < 15; i++) {
+            const res = await get(`/hidden-${i}`, '10.0.0.99');
+            statuses.push(res.status);
+        }
+        // P(X >= 12 | X > 0) for λ = 3 is about 7.7e-5, the first count below the default threshold 1e-4
+        expect(statuses.slice(0, 11)).toEqual(new Array(11).fill(404));
+        expect(statuses.slice(11)).toEqual(new Array(4).fill(429));
+        // the client is blocked for all urls
+        const res = await get('/', '10.0.0.99');
+        expect(res.status).toBe(429);
+        expect(res.headers['retry-after']).toBe('60');
+    });
+
+    it('should not block other clients', async () => {
+        for (let i = 0; i < 15; i++) {
+            await get(`/hidden-${i}`, '10.0.0.99');
+        }
+        await get('/missing-page', '10.0.1.1');
+        const notFound = await get('/missing-page', '10.0.1.2');
+        expect(notFound.status).toBe(404);
+        const index = await get('/', '10.0.1.1');
+        expect(index.status).toBe(200);
+        // the scanner is still blocked
+        const blockedClient = await get('/', '10.0.0.99');
+        expect(blockedClient.status).toBe(429);
     });
 });

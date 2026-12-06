@@ -6,8 +6,16 @@ export declare interface ObservationQuery {
     event: string;
     /** The start of the time window (inclusive) */
     since: Date;
-    /** The end of the time window (exclusive). Default: now */
+    /**
+     * The end of the time window (exclusive). Default: no end, which includes all occurrences up to now,
+     * even those recorded in the current millisecond
+     */
     until?: Date;
+}
+
+export declare interface ObservationKeyQuery extends ObservationQuery {
+    /** The key of the observed subject e.g. a remote address */
+    key: string;
 }
 
 /**
@@ -36,6 +44,15 @@ export abstract class ObservationStorage extends ApplicationService {
      * @param query The event and the time window
      */
     abstract getObservations(query: ObservationQuery): Promise<Observation[]>;
+
+    /**
+     * Returns the number of occurrences of an event for a single key in the given time window.
+     * Use it instead of `getObservations()` to check one subject e.g. the client of the current request,
+     * without reading the occurrences of all keys.
+     * @param query The event, the key and the time window
+     * @returns The observation of the key, with `count: 0` when the key has no occurrences in the time window
+     */
+    abstract getObservation(query: ObservationKeyQuery): Promise<Observation>;
 
     /**
      * Removes occurrences older than the given time

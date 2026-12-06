@@ -50,6 +50,60 @@ describe('ObservationStorage', () => {
         await expect(storage.getObservations({ event: 'unknown', since: minutesAgo(1), until: now })).resolves.toEqual([]);
     });
 
+    it('should include occurrences recorded now when until is omitted', async () => {
+        const storage = new MemoryObservationAdapter(app);
+        // add() and getObservations() may run in the same millisecond
+        for (let i = 0; i < 20; i++) {
+            await storage.add('not-found', '10.0.0.1');
+            const observations = await storage.getObservations({ event: 'not-found', since: new Date(Date.now() - 60000) });
+            expect(observations).toEqual([{ key: '10.0.0.1', count: i + 1 }]);
+        }
+    });
+
+    it('should get observation of a key', async () => {
+        const storage = new MemoryObservationAdapter(app);
+        await storage.add('not-found', '10.0.0.1', 1, minutesAgo(0.5));
+        await storage.add('not-found', '10.0.0.1', 2, minutesAgo(0.2));
+        // outside of the time window
+        await storage.add('not-found', '10.0.0.1', 5, minutesAgo(10));
+        await storage.add('not-found', '10.0.0.1', 1, now);
+        // another key and another event
+        await storage.add('not-found', '10.0.0.2', 7, minutesAgo(0.5));
+        await storage.add('failed-sign-in', '10.0.0.1', 9, minutesAgo(0.5));
+        await expect(storage.getObservation({ event: 'not-found', key: '10.0.0.1', since: minutesAgo(1), until: now }))
+            .resolves.toEqual({ key: '10.0.0.1', count: 3 });
+        // without until, the time window includes all occurrences since minutesAgo(1)
+        await expect(storage.getObservation({ event: 'not-found', key: '10.0.0.1', since: minutesAgo(1) }))
+            .resolves.toEqual({ key: '10.0.0.1', count: 4 });
+    });
+
+    it('should get empty observation of unknown key', async () => {
+        const storage = new MemoryObservationAdapter(app);
+        await storage.add('not-found', '10.0.0.1', 1, minutesAgo(0.5));
+        await expect(storage.getObservation({ event: 'not-found', key: '10.0.0.9', since: minutesAgo(1), until: now }))
+            .resolves.toEqual({ key: '10.0.0.9', count: 0 });
+        await expect(storage.getObservation({ event: 'unknown', key: '10.0.0.1', since: minutesAgo(1), until: now }))
+            .resolves.toEqual({ key: '10.0.0.1', count: 0 });
+    });
+
+    it('should get observation of a key among thousands of keys', async () => {
+        const storage = new MemoryObservationAdapter(app);
+        // 2000 clients with one not found response each
+        await Promise.all(Array.from({ length: 2000 }, (_, i) => {
+            return storage.add('not-found', `10.1.${Math.floor(i / 250)}.${i % 250}`, 1, minutesAgo(0.5));
+        }));
+        // a client with 1000 occurrences of different counts
+        await Promise.all(Array.from({ length: 1000 }, (_, i) => {
+            return storage.add('not-found', '10.0.0.99', (i % 3) + 1, new Date(now.getTime() - (i % 60 + 1) * 1000));
+        }));
+        // (1 + 2 + 3) * 333 + 1
+        await expect(storage.getObservation({ event: 'not-found', key: '10.0.0.99', since: minutesAgo(1), until: now }))
+            .resolves.toEqual({ key: '10.0.0.99', count: 1999 });
+        const observations = await storage.getObservations({ event: 'not-found', since: minutesAgo(1), until: now });
+        expect(observations.length).toBe(2001);
+        expect(observations.find((item) => item.key === '10.0.0.99')).toEqual({ key: '10.0.0.99', count: 1999 });
+    });
+
     it('should throw error for invalid number of occurrences', async () => {
         const storage = new MemoryObservationAdapter(app);
         await expect(storage.add('not-found', '10.0.0.1', 0)).rejects.toThrow();
