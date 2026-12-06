@@ -20,8 +20,6 @@ function getServerAddress(server: Server) {
 }
 
 const NOT_FOUND = 'not-found';
-// a client gets an average of 3 not found responses per minute
-const EXPECTED_NOT_FOUND_PER_MINUTE = 3;
 
 describe('Express Application', () => {
 
@@ -42,6 +40,10 @@ describe('Express Application', () => {
     beforeAll(() => {
         // the application which holds fraud detector services
         dataApp = new ExpressDataApplication();
+        // a client gets an average of 3 not found responses per minute
+        dataApp.getConfiguration().setSourceAt('settings/fraudDetector/events', [
+            { name: NOT_FOUND, expected: 3 }
+        ]);
         dataApp.useStrategy(ObservationStorage, RedisObservationAdapter);
         dataApp.useService(FraudDetectorService);
         blocked = new Set<string>();
@@ -74,9 +76,7 @@ describe('Express Application', () => {
                     key: client,
                     since: new Date(Date.now() - 60000) // the last minute
                 });
-                const spikes = dataApp.getService(FraudDetectorService).detect([observation], {
-                    expected: EXPECTED_NOT_FOUND_PER_MINUTE
-                });
+                const spikes = dataApp.getService(FraudDetectorService).detect([observation], NOT_FOUND);
                 if (spikes.length) {
                     blocked.add(client);
                     return res.status(429).set('Retry-After', '60').send('Too Many Requests');
@@ -98,6 +98,8 @@ describe('Express Application', () => {
 
     afterAll(async () => {
         await new Promise<void>((resolve) => server.close(() => resolve()));
+        // close the connection to redis
+        await (dataApp.getService(ObservationStorage) as RedisObservationAdapter).finalize();
         const cache = dataApp.getConfiguration().getStrategy(DataCacheStrategy as any);
         if (cache) {
             await (cache as DataCacheStrategyWithFinalize).finalize?.();

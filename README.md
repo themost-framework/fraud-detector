@@ -48,11 +48,46 @@ const spikes = service.detect([
 
 Very small probabilities are limited by floating-point precision (about `1e-15`): treat them as "practically impossible", not as exact values.
 
+### Events
+
+Configure the events you check, with their expected number of occurrences per subject in the time window, in `settings/fraudDetector/events` of the application configuration:
+
+```json
+{
+    "settings": {
+        "fraudDetector": {
+            "events": [
+                { "name": "not-found", "expected": 3 },
+                { "name": "failed-sign-in", "expected": 1 }
+            ]
+        }
+    }
+}
+```
+
+Then pass the name of the event to `detect()` instead of `expected`:
+
+```javascript
+const spikes = service.detect(observations, 'not-found');
+// or with other options
+const spikes = service.detect(observations, { event: 'not-found', threshold: 1e-6 });
+```
+
+| Member | Description |
+|---|---|
+| `events` | The configured events |
+| `getEvent(name)` | Returns the configuration of an event, or `undefined` when it is not configured |
+| `setEvent({ name, expected })` | Adds an event, or replaces the event with the same name |
+| `removeEvent(name)` | Removes an event, returns `true` if it was configured |
+
+`detect()` throws an error for an event that is not configured.
+
 ### Options
 
 | Option | Default | Description |
 |---|---|---|
-| `expected` | (required) | The expected number of events per subject in the time window (λ) |
+| `event` | | The name of a configured event. `expected` is taken from its configuration, unless `expected` is also given |
+| `expected` | (required without `event`) | The expected number of events per subject in the time window (λ) |
 | `threshold` | `1e-4` | An observation is a spike when the probability of getting at least its count is lower than or equal to this value |
 | `zeroTruncated` | `true` | Use the zero-truncated Poisson distribution. Keep it enabled when observations contain only subjects with at least one event, which is the case when they are collected from logs. Set it to `false` when observations include subjects with zero events |
 
@@ -88,7 +123,7 @@ const observation = await storage.getObservation({
     key: req.ip,
     since: new Date(Date.now() - 60000) // the last minute
 });
-const spikes = app.getService(FraudDetectorService).detect([observation], { expected: 3 });
+const spikes = app.getService(FraudDetectorService).detect([observation], 'not-found');
 if (spikes.length) {
     // e.g. block the client
 }
@@ -101,7 +136,7 @@ const observations = await storage.getObservations({
     event: 'not-found',
     since: new Date(Date.now() - 60000) // the last minute
 });
-const spikes = app.getService(FraudDetectorService).detect(observations, { expected: 3 });
+const spikes = app.getService(FraudDetectorService).detect(observations, 'not-found');
 // remove occurrences older than one hour
 await storage.prune(new Date(Date.now() - 3600000));
 ```
@@ -119,7 +154,7 @@ Without `until`, the time window includes all occurrences since `since`, even th
 
 ### Redis
 
-`RedisObservationAdapter` keeps occurrences in redis by using [ioredis](https://github.com/redis/ioredis), so they are shared between processes and survive restarts.
+`RedisObservationAdapter` keeps counters in redis by using [ioredis](https://github.com/redis/ioredis), so they are shared between processes and survive restarts.
 
 ```bash
 npm i ioredis
@@ -142,7 +177,8 @@ The adapter reads [ioredis options](https://redis.github.io/ioredis/interfaces/C
                 "port": 6379,
                 "db": 0,
                 "keyPrefix": "fraud-detector:",
-                "expiresIn": 7200000
+                "bucketSize": 1000,
+                "retention": 3600000
             }
         }
     }
@@ -151,12 +187,27 @@ The adapter reads [ioredis options](https://redis.github.io/ioredis/interfaces/C
 
 | Option | Default | Description |
 |---|---|---|
-| `keyPrefix` | `fraud-detector:` | The prefix of all redis keys used by the adapter |
-| `expiresIn` | (none) | Removes the occurrences of a key when it gets no new occurrences for this number of milliseconds. A safety net for applications that do not call `prune()` |
+| `keyPrefix` | `fraud-detector:` | The prefix of all redis keys used by the adapter. Use a prefix which is not used by other data: `prune()` removes keys under it |
+| `bucketSize` | `1000` | The size of a time bucket in milliseconds. The edges of a time window are accurate to one bucket |
+| `retention` | `3600000` | The number of milliseconds a bucket is kept after its last occurrence. It is also the longest time window that can be queried |
 
 Call `finalize()` to close the connection when the application stops.
 
-The adapter keeps each occurrence as a member of a sorted set per event and key (`<event>:key:<key>`, scored by timestamp), the keys of each event in a set (`<event>:keys`) and the names of events in a set (`events`). `getObservation()` reads one sorted set and `getObservations()` reads the sorted sets of all keys of an event. Both sum counts inside redis with a Lua script, so occurrences are not transferred, but redis still scans the occurrences of the time window: call `prune()` regularly to keep the sorted sets small. The adapter uses a single redis connection and does not support redis cluster.
+#### How it stores counters
+
+Each event has one redis hash per time bucket, named `<event>:<bucket start>`. The fields of the hash are the observed keys and the values are their counts:
+
+```
+HINCRBY fraud-detector:not-found:1796472540000 10.0.0.1 1
+PEXPIRE fraud-detector:not-found:1796472540000 3600000
+```
+
+- `add()` increments the counter of the key in the bucket of the timestamp and sets the expiration of the bucket.
+- `getObservation()` reads the counter of the key from each bucket of the time window (`HGET`) and sums them.
+- `getObservations()` reads all counters of each bucket of the time window (`HGETALL`) and sums them per key.
+- Buckets expire `retention` milliseconds after their last occurrence, so calling `prune()` is optional. `prune()` scans the keys under `keyPrefix` and removes buckets that end before the given time.
+
+A bucket belongs to a time window when it starts before the end of the window, so occurrences near the edges may be counted or left out within one bucket. A query reads one hash per bucket: with the defaults, a time window of 1 minute reads 60 hashes and a time window of 1 hour reads 3,600, all in one pipeline. Increase `bucketSize` for long time windows e.g. `10000` for windows of an hour. The adapter uses a single redis connection and does not support redis cluster.
 
 ## How it works
 

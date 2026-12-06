@@ -149,4 +149,72 @@ describe('FraudDetectorService', () => {
             expect(() => service.detect(observations, { expected: 0 })).toThrow();
         });
     });
+
+    describe('events', () => {
+
+        it('should load events from configuration', async () => {
+            const configuredApp = new ExpressDataApplication();
+            configuredApp.getConfiguration().setSourceAt('settings/fraudDetector/events', [
+                { name: 'not-found', expected: 3 },
+                { name: 'failed-sign-in', expected: 1 }
+            ]);
+            configuredApp.useService(FraudDetectorService);
+            const service = configuredApp.getService(FraudDetectorService);
+            expect(service.events).toEqual([
+                { name: 'not-found', expected: 3 },
+                { name: 'failed-sign-in', expected: 1 }
+            ]);
+            expect(service.getEvent('failed-sign-in')).toEqual({ name: 'failed-sign-in', expected: 1 });
+            expect(service.getEvent('unknown')).toBeUndefined();
+            const cache = configuredApp.getConfiguration().getStrategy(DataCacheStrategy as any);
+            if (cache) {
+                await (cache as DataCacheStrategyWithFinalize).finalize?.();
+            }
+        });
+
+        it('should have no events without configuration', () => {
+            expect(new FraudDetectorService(app).events).toEqual([]);
+        });
+
+        it('should add, replace and remove events', () => {
+            const service = new FraudDetectorService(app);
+            service.setEvent({ name: 'not-found', expected: 3 }).setEvent({ name: 'failed-sign-in', expected: 1 });
+            // an event with the same name replaces the existing one
+            service.setEvent({ name: 'not-found', expected: 5 });
+            expect(service.events).toEqual([
+                { name: 'not-found', expected: 5 },
+                { name: 'failed-sign-in', expected: 1 }
+            ]);
+            expect(service.removeEvent('not-found')).toBe(true);
+            expect(service.removeEvent('not-found')).toBe(false);
+            expect(service.events).toEqual([{ name: 'failed-sign-in', expected: 1 }]);
+        });
+
+        it('should validate events', () => {
+            const service = new FraudDetectorService(app);
+            expect(() => service.setEvent({ name: '', expected: 3 })).toThrow();
+            expect(() => service.setEvent({ name: 'not-found', expected: 0 })).toThrow();
+            expect(() => service.setEvent({ name: 'not-found' } as any)).toThrow();
+            expect(service.events).toEqual([]);
+        });
+
+        it('should detect spikes of a configured event', () => {
+            const service = new FraudDetectorService(app).setEvent({ name: 'not-found', expected: 3 });
+            const observations = [
+                { key: '10.0.1.1', count: 2 },
+                { key: '10.0.0.66', count: 15 }
+            ];
+            expect(service.detect(observations, 'not-found')).toEqual(service.detect(observations, { expected: 3 }));
+            expect(service.detect(observations, 'not-found').map((item) => item.key)).toEqual(['10.0.0.66']);
+            // options override the configuration of the event
+            expect(service.detect(observations, { event: 'not-found', expected: 20 })).toEqual([]);
+            expect(service.detect(observations, { event: 'not-found', threshold: 0.9 }).length).toBe(2);
+        });
+
+        it('should throw error for unknown event', () => {
+            const service = new FraudDetectorService(app);
+            expect(() => service.detect([{ key: '10.0.1.1', count: 2 }], 'unknown')).toThrow('The event "unknown" is not configured');
+            expect(() => service.detect([{ key: '10.0.1.1', count: 2 }], {})).toThrow();
+        });
+    });
 });

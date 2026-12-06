@@ -22,7 +22,8 @@ describe('RedisObservationAdapter', () => {
     // a client without prefix for inspecting and cleaning up the data of tests
     let client: Redis;
 
-    const now = new Date('2026-12-05T12:00:00Z');
+    // the start of the current minute: buckets older than the retention (default: 1 hour) are not queried
+    const now = new Date(Math.floor(Date.now() / 60000) * 60000);
     const minutesAgo = (minutes: number) => new Date(now.getTime() - minutes * 60000);
 
     function createAdapter(options?: any) {
@@ -46,7 +47,9 @@ describe('RedisObservationAdapter', () => {
     });
 
     afterAll(async () => {
+        const ended = new Promise<void>((resolve) => client.once('end', () => resolve()));
         await client.quit();
+        await ended;
         const service = app.getConfiguration().getStrategy(DataCacheStrategy as any);
         if (service) {
             await (service as DataCacheStrategyWithFinalize).finalize?.();
@@ -75,7 +78,7 @@ describe('RedisObservationAdapter', () => {
         const storage = createAdapter();
         await storage.add('not-found', '10.0.0.1', 1, minutesAgo(0.5));
         await storage.add('not-found', '10.0.0.1', 2, minutesAgo(0.2));
-        // same key, same timestamp: both occurrences are kept
+        // same key, same timestamp: both occurrences are counted
         await storage.add('not-found', '10.0.0.2', 1, minutesAgo(0.1));
         await storage.add('not-found', '10.0.0.2', 1, minutesAgo(0.1));
         // an IPv6 address contains ":"
@@ -160,8 +163,8 @@ describe('RedisObservationAdapter', () => {
         await expect(storage.add('not-found', '10.0.0.1', 0)).rejects.toThrow();
     });
 
-    it('should prune old occurrences', async () => {
-        const storage = createAdapter();
+    it('should prune old buckets', async () => {
+        const storage = createAdapter({ retention: 3 * 3600000 });
         await storage.add('not-found', '10.0.0.1', 1, minutesAgo(90));
         await storage.add('not-found', '10.0.0.1', 1, minutesAgo(5));
         await storage.add('not-found', '10.0.0.2', 1, minutesAgo(90));
@@ -169,19 +172,44 @@ describe('RedisObservationAdapter', () => {
         await storage.prune(minutesAgo(60));
         await expect(storage.getObservations({ event: 'not-found', since: minutesAgo(120), until: now }))
             .resolves.toEqual([{ key: '10.0.0.1', count: 1 }]);
-        // keys and events without occurrences are removed
-        expect(await client.smembers(`${keyPrefix}not-found:keys`)).toEqual(['10.0.0.1']);
-        expect(await client.exists(`${keyPrefix}not-found:key:10.0.0.2`)).toBe(0);
-        expect(await client.smembers(`${keyPrefix}events`)).toEqual(['not-found']);
-        expect(await client.exists(`${keyPrefix}failed-sign-in:keys`)).toBe(0);
+        expect(await client.keys(`${keyPrefix}*`)).toEqual([`${keyPrefix}not-found:${minutesAgo(5).getTime()}`]);
     });
 
-    it('should expire occurrences', async () => {
-        const storage = createAdapter({ expiresIn: 60000 });
-        await storage.add('not-found', '10.0.0.1');
-        const ttl = await client.pttl(`${keyPrefix}not-found:key:10.0.0.1`);
+    it('should not prune without key prefix', async () => {
+        const storage = createAdapter({ keyPrefix: '' });
+        await expect(storage.prune(minutesAgo(60))).rejects.toThrow();
+    });
+
+    it('should keep counters in hashes per time bucket', async () => {
+        const storage = createAdapter();
+        await storage.add('not-found', '10.0.0.1', 1, new Date(now.getTime() - 30000));
+        await storage.add('not-found', '10.0.0.1', 2, new Date(now.getTime() - 29500));
+        await storage.add('not-found', '10.0.0.2', 1, new Date(now.getTime() - 29001));
+        const bucket = `${keyPrefix}not-found:${now.getTime() - 30000}`;
+        expect(await client.hgetall(bucket)).toEqual({ '10.0.0.1': '3', '10.0.0.2': '1' });
+        const ttl = await client.pttl(bucket);
         expect(ttl).toBeGreaterThan(0);
-        expect(ttl).toBeLessThanOrEqual(60000);
+        expect(ttl).toBeLessThanOrEqual(3600000);
+    });
+
+    it('should use bucket size and retention', async () => {
+        // now is up to 60 seconds before Date.now(), so the retention keeps buckets of the last 2 minutes
+        const storage = createAdapter({ bucketSize: 10000, retention: 120000 });
+        expect(storage.bucketSize).toBe(10000);
+        expect(storage.retention).toBe(120000);
+        await storage.add('not-found', '10.0.0.1', 1, new Date(now.getTime() - 25000));
+        await storage.add('not-found', '10.0.0.1', 1, new Date(now.getTime() - 21000));
+        // both occurrences are in the bucket which starts 30 seconds ago
+        expect(await client.hget(`${keyPrefix}not-found:${now.getTime() - 30000}`, '10.0.0.1')).toBe('2');
+        expect(await client.pttl(`${keyPrefix}not-found:${now.getTime() - 30000}`)).toBeLessThanOrEqual(120000);
+        // the edges of a time window are accurate to one bucket: [-22s, now) includes the bucket [-30s, -20s)
+        await expect(storage.getObservation({ event: 'not-found', key: '10.0.0.1', since: new Date(now.getTime() - 22000), until: now }))
+            .resolves.toEqual({ key: '10.0.0.1', count: 2 });
+    });
+
+    it('should validate bucket size and retention', () => {
+        expect(() => createAdapter({ bucketSize: 0 })).toThrow();
+        expect(() => createAdapter({ bucketSize: 10000, retention: 1000 })).toThrow();
     });
 
     it('should detect spikes from stored observations', async () => {
