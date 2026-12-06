@@ -2,6 +2,8 @@
 spec
 src/*.spec.ts
 tsconfig.spec.json
+jest.config.js
+coverage
 
 # build
 rollup.config.js
@@ -18,3 +20,6 @@ tslint.json
 
 # gitpod
 .gitpod.yml
+
+# github
+.github
