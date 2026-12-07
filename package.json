@@ -4,6 +4,7 @@
   "description": "MOST Web Framework fraud detector services",
   "main": "dist/index.js",
   "module": "dist/index.esm.js",
+  "types": "dist/index.d.ts",
   "scripts": {
     "test": "jest",
     "build": "rimraf dist && rollup --config rollup.config.js"
