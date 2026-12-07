@@ -4,8 +4,8 @@ import { poissonProbabilityGreaterOrEqual } from './poissonDistribution';
 import { zeroTruncatedProbabilityGreaterOrEqual } from './zeroTruncatedPoissonDistribution';
 
 export declare interface Observation {
-    /** The key of the observed subject e.g. a remote address, a user name, an endpoint etc */
-    key: string;
+    /** The observed subject e.g. a remote address, a user name, an endpoint etc */
+    subject: string;
     /** The number of occurrences of an event (e.g. a failed request) in the observed time window */
     count: number;
 }
@@ -21,7 +21,7 @@ export declare interface Spike extends Observation {
 export declare interface FraudDetectorEvent {
     /** The name of the event e.g. not-found, failed-sign-in */
     name: string;
-    /** The expected number of occurrences per key in the observed time window (λ) */
+    /** The expected number of occurrences per subject in the observed time window (λ) */
     expected: number;
 }
 
@@ -31,7 +31,7 @@ export declare interface DetectOptions {
      * unless `expected` is also given
      */
     event?: string;
-    /** The expected number of occurrences per key in the observed time window (λ). Required without `event` */
+    /** The expected number of occurrences per subject in the observed time window (λ). Required without `event` */
     expected?: number;
     /**
      * An observation is a spike when the probability of its count is lower than or equal to this value.
@@ -40,7 +40,7 @@ export declare interface DetectOptions {
     threshold?: number;
     /**
      * Use the zero-truncated Poisson distribution. Enable it when observations contain
-     * only keys with at least one occurrence (e.g. keys collected from event logs). Default: true
+     * only subjects with at least one occurrence (e.g. subjects collected from event logs). Default: true
      */
     zeroTruncated?: boolean;
 }
@@ -51,7 +51,7 @@ export declare interface DetectOptions {
 export declare interface DetectedEventArgs {
     /** The name of the configured event, if `detect()` was called with one */
     event?: string;
-    /** The expected number of occurrences per key that was used (λ) */
+    /** The expected number of occurrences per subject that was used (λ) */
     expected: number;
     /** The threshold that was used */
     threshold: number;
@@ -60,7 +60,7 @@ export declare interface DetectedEventArgs {
 }
 
 /**
- * Detects spikes: keys whose number of occurrences of an event in a time window is much higher than expected.
+ * Detects spikes: subjects whose number of occurrences of an event in a time window is much higher than expected.
  *
  * Events are configured in `settings/fraudDetector/events` e.g.
  * ```json
@@ -102,7 +102,7 @@ export class FraudDetectorService extends ApplicationService {
     /**
      * Returns observations whose number of occurrences in a time window is much higher than expected,
      * ordered from the least probable to the most probable. Emits `detected` when there are spikes.
-     * @param observations The number of occurrences per key in the observed time window
+     * @param observations The number of occurrences per subject in the observed time window
      * @param options The detection options or the name of a configured event
      */
     detect(observations: Observation[], options: DetectOptions | string): Spike[] {

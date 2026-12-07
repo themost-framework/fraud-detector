@@ -104,28 +104,28 @@ describe('FraudDetectorService', () => {
             service = new FraudDetectorService(app);
             // 60 regular clients with 1..7 not found responses in the last minute
             observations = Array.from({ length: 60 }, (_, i) => ({
-                key: `10.0.1.${i + 1}`,
+                subject: `10.0.1.${i + 1}`,
                 count: (i % 7) + 1
             }));
             // a client gets 15 not found responses in the last minute
-            observations.push({ key: '10.0.0.66', count: 15 });
+            observations.push({ subject: '10.0.0.66', count: 15 });
             // a client scans for hidden urls
-            observations.push({ key: '10.0.0.99', count: 500 });
+            observations.push({ subject: '10.0.0.99', count: 500 });
         });
 
         it('should find clients with much more than expected 404 responses', () => {
             const results = service.detect(observations, { expected });
-            expect(results.map((item) => item.key)).toEqual(['10.0.0.99', '10.0.0.66']);
+            expect(results.map((item) => item.subject)).toEqual(['10.0.0.99', '10.0.0.66']);
             results.forEach((item) => {
-                TraceUtils.info(`client ${item.key} got ${item.count} not found responses, probability ${item.probability}`);
+                TraceUtils.info(`client ${item.subject} got ${item.count} not found responses, probability ${item.probability}`);
                 expect(Number.isNaN(item.probability)).toBe(false);
                 expect(item.probability).toBeGreaterThanOrEqual(0);
                 expect(item.probability).toBeLessThanOrEqual(1e-4);
             });
         });
 
-        it('should not flag clients with expected 404 responses', () => {
-            const regular = observations.filter((item) => item.key.startsWith('10.0.1.'));
+        it('should not report clients with expected 404 responses', () => {
+            const regular = observations.filter((item) => item.subject.startsWith('10.0.1.'));
             expect(service.detect(regular, { expected })).toEqual([]);
         });
 
@@ -138,8 +138,8 @@ describe('FraudDetectorService', () => {
 
         it('should use poisson distribution', () => {
             const results = service.detect([
-                { key: '10.0.0.66', count: 15 },
-                { key: '10.0.0.67', count: 0 }
+                { subject: '10.0.0.66', count: 15 },
+                { subject: '10.0.0.67', count: 0 }
             ], { expected, zeroTruncated: false });
             expect(results.length).toBe(1);
             expect(round(results[0].probability / 6.7e-7, 2)).toBe(1);
@@ -197,11 +197,11 @@ describe('FraudDetectorService', () => {
             const service = new FraudDetectorService(app);
             service.events.set('not-found', { name: 'not-found', expected: 3 });
             const observations = [
-                { key: '10.0.1.1', count: 2 },
-                { key: '10.0.0.66', count: 15 }
+                { subject: '10.0.1.1', count: 2 },
+                { subject: '10.0.0.66', count: 15 }
             ];
             expect(service.detect(observations, 'not-found')).toEqual(service.detect(observations, { expected: 3 }));
-            expect(service.detect(observations, 'not-found').map((item) => item.key)).toEqual(['10.0.0.66']);
+            expect(service.detect(observations, 'not-found').map((item) => item.subject)).toEqual(['10.0.0.66']);
             // options override the configuration of the event
             expect(service.detect(observations, { event: 'not-found', expected: 20 })).toEqual([]);
             expect(service.detect(observations, { event: 'not-found', threshold: 0.9 }).length).toBe(2);
@@ -209,16 +209,16 @@ describe('FraudDetectorService', () => {
 
         it('should throw error for unknown event', () => {
             const service = new FraudDetectorService(app);
-            expect(() => service.detect([{ key: '10.0.1.1', count: 2 }], 'unknown')).toThrow('The event "unknown" is not configured');
-            expect(() => service.detect([{ key: '10.0.1.1', count: 2 }], {})).toThrow();
+            expect(() => service.detect([{ subject: '10.0.1.1', count: 2 }], 'unknown')).toThrow('The event "unknown" is not configured');
+            expect(() => service.detect([{ subject: '10.0.1.1', count: 2 }], {})).toThrow();
         });
     });
 
     describe('detected', () => {
         const observations = [
-            { key: '10.0.1.1', count: 2 },
-            { key: '10.0.0.66', count: 15 },
-            { key: '10.0.0.99', count: 500 }
+            { subject: '10.0.1.1', count: 2 },
+            { subject: '10.0.0.66', count: 15 },
+            { subject: '10.0.0.99', count: 500 }
         ];
 
         it('should emit detected when there are spikes', () => {
@@ -228,7 +228,7 @@ describe('FraudDetectorService', () => {
             service.detected.subscribe((args) => emitted.push(args));
             const spikes = service.detect(observations, 'not-found');
             expect(emitted).toEqual([{ event: 'not-found', expected: 3, threshold: 1e-4, spikes }]);
-            expect(emitted[0].spikes.map((item) => item.key)).toEqual(['10.0.0.99', '10.0.0.66']);
+            expect(emitted[0].spikes.map((item) => item.subject)).toEqual(['10.0.0.99', '10.0.0.66']);
         });
 
         it('should emit detected without a configured event', () => {
@@ -245,7 +245,7 @@ describe('FraudDetectorService', () => {
             const service = new FraudDetectorService(app);
             const listener = jest.fn();
             service.detected.subscribe(listener);
-            service.detect([{ key: '10.0.1.1', count: 2 }], { expected: 3 });
+            service.detect([{ subject: '10.0.1.1', count: 2 }], { expected: 3 });
             service.detect([], { expected: 3 });
             expect(listener).not.toHaveBeenCalled();
         });

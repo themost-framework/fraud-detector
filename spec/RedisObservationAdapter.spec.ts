@@ -67,18 +67,18 @@ describe('RedisObservationAdapter', () => {
         expect(storage.client.options.keyPrefix).toBe(keyPrefix);
         await storage.add('not-found', '10.0.0.1', 1, minutesAgo(0.5));
         await expect(storage.getObservations({ event: 'not-found', since: minutesAgo(1), until: now }))
-            .resolves.toEqual([{ key: '10.0.0.1', count: 1 }]);
+            .resolves.toEqual([{ subject: '10.0.0.1', count: 1 }]);
         const cache = configuredApp.getConfiguration().getStrategy(DataCacheStrategy as any);
         if (cache) {
             await (cache as DataCacheStrategyWithFinalize).finalize?.();
         }
     });
 
-    it('should count occurrences per key in time window', async () => {
+    it('should count occurrences per subject in time window', async () => {
         const storage = createAdapter();
         await storage.add('not-found', '10.0.0.1', 1, minutesAgo(0.5));
         await storage.add('not-found', '10.0.0.1', 2, minutesAgo(0.2));
-        // same key, same timestamp: both occurrences are counted
+        // same subject, same timestamp: both occurrences are counted
         await storage.add('not-found', '10.0.0.2', 1, minutesAgo(0.1));
         await storage.add('not-found', '10.0.0.2', 1, minutesAgo(0.1));
         // an IPv6 address contains ":"
@@ -90,13 +90,13 @@ describe('RedisObservationAdapter', () => {
         // another event
         await storage.add('failed-sign-in', '10.0.0.1', 1, minutesAgo(0.1));
         const observations = await storage.getObservations({ event: 'not-found', since: minutesAgo(1), until: now });
-        expect(observations.sort((a, b) => a.key.localeCompare(b.key))).toEqual([
-            { key: '10.0.0.1', count: 3 },
-            { key: '10.0.0.2', count: 2 },
-            { key: '2001:db8::1', count: 4 }
+        expect(observations.sort((a, b) => a.subject.localeCompare(b.subject))).toEqual([
+            { subject: '10.0.0.1', count: 3 },
+            { subject: '10.0.0.2', count: 2 },
+            { subject: '2001:db8::1', count: 4 }
         ]);
         await expect(storage.getObservations({ event: 'failed-sign-in', since: minutesAgo(1), until: now }))
-            .resolves.toEqual([{ key: '10.0.0.1', count: 1 }]);
+            .resolves.toEqual([{ subject: '10.0.0.1', count: 1 }]);
     });
 
     it('should return empty observations for unknown event', async () => {
@@ -110,37 +110,37 @@ describe('RedisObservationAdapter', () => {
         for (let i = 0; i < 20; i++) {
             await storage.add('not-found', '10.0.0.1');
             const observations = await storage.getObservations({ event: 'not-found', since: new Date(Date.now() - 60000) });
-            expect(observations).toEqual([{ key: '10.0.0.1', count: i + 1 }]);
+            expect(observations).toEqual([{ subject: '10.0.0.1', count: i + 1 }]);
         }
     });
 
-    it('should get observation of a key', async () => {
+    it('should get observation of a subject', async () => {
         const storage = createAdapter();
         await storage.add('not-found', '10.0.0.1', 1, minutesAgo(0.5));
         await storage.add('not-found', '10.0.0.1', 2, minutesAgo(0.2));
         // outside of the time window
         await storage.add('not-found', '10.0.0.1', 5, minutesAgo(10));
         await storage.add('not-found', '10.0.0.1', 1, now);
-        // another key and another event
+        // another subject and another event
         await storage.add('not-found', '10.0.0.2', 7, minutesAgo(0.5));
         await storage.add('failed-sign-in', '10.0.0.1', 9, minutesAgo(0.5));
-        await expect(storage.getObservation({ event: 'not-found', key: '10.0.0.1', since: minutesAgo(1), until: now }))
-            .resolves.toEqual({ key: '10.0.0.1', count: 3 });
+        await expect(storage.getObservation({ event: 'not-found', subject: '10.0.0.1', since: minutesAgo(1), until: now }))
+            .resolves.toEqual({ subject: '10.0.0.1', count: 3 });
         // without until, the time window includes all occurrences since minutesAgo(1)
-        await expect(storage.getObservation({ event: 'not-found', key: '10.0.0.1', since: minutesAgo(1) }))
-            .resolves.toEqual({ key: '10.0.0.1', count: 4 });
+        await expect(storage.getObservation({ event: 'not-found', subject: '10.0.0.1', since: minutesAgo(1) }))
+            .resolves.toEqual({ subject: '10.0.0.1', count: 4 });
     });
 
-    it('should get empty observation of unknown key', async () => {
+    it('should get empty observation of unknown subject', async () => {
         const storage = createAdapter();
         await storage.add('not-found', '10.0.0.1', 1, minutesAgo(0.5));
-        await expect(storage.getObservation({ event: 'not-found', key: '10.0.0.9', since: minutesAgo(1), until: now }))
-            .resolves.toEqual({ key: '10.0.0.9', count: 0 });
-        await expect(storage.getObservation({ event: 'unknown', key: '10.0.0.1', since: minutesAgo(1), until: now }))
-            .resolves.toEqual({ key: '10.0.0.1', count: 0 });
+        await expect(storage.getObservation({ event: 'not-found', subject: '10.0.0.9', since: minutesAgo(1), until: now }))
+            .resolves.toEqual({ subject: '10.0.0.9', count: 0 });
+        await expect(storage.getObservation({ event: 'unknown', subject: '10.0.0.1', since: minutesAgo(1), until: now }))
+            .resolves.toEqual({ subject: '10.0.0.1', count: 0 });
     });
 
-    it('should get observation of a key among thousands of keys', async () => {
+    it('should get observation of a subject among thousands of subjects', async () => {
         const storage = createAdapter();
         // 2000 clients with one not found response each
         await Promise.all(Array.from({ length: 2000 }, (_, i) => {
@@ -151,11 +151,11 @@ describe('RedisObservationAdapter', () => {
             return storage.add('not-found', '10.0.0.99', (i % 3) + 1, new Date(now.getTime() - (i % 60 + 1) * 1000));
         }));
         // (1 + 2 + 3) * 333 + 1
-        await expect(storage.getObservation({ event: 'not-found', key: '10.0.0.99', since: minutesAgo(1), until: now }))
-            .resolves.toEqual({ key: '10.0.0.99', count: 1999 });
+        await expect(storage.getObservation({ event: 'not-found', subject: '10.0.0.99', since: minutesAgo(1), until: now }))
+            .resolves.toEqual({ subject: '10.0.0.99', count: 1999 });
         const observations = await storage.getObservations({ event: 'not-found', since: minutesAgo(1), until: now });
         expect(observations.length).toBe(2001);
-        expect(observations.find((item) => item.key === '10.0.0.99')).toEqual({ key: '10.0.0.99', count: 1999 });
+        expect(observations.find((item) => item.subject === '10.0.0.99')).toEqual({ subject: '10.0.0.99', count: 1999 });
     });
 
     it('should throw error for invalid number of occurrences', async () => {
@@ -171,7 +171,7 @@ describe('RedisObservationAdapter', () => {
         await storage.add('failed-sign-in', '10.0.0.1', 1, minutesAgo(90));
         await storage.prune(minutesAgo(60));
         await expect(storage.getObservations({ event: 'not-found', since: minutesAgo(120), until: now }))
-            .resolves.toEqual([{ key: '10.0.0.1', count: 1 }]);
+            .resolves.toEqual([{ subject: '10.0.0.1', count: 1 }]);
         expect(await client.keys(`${keyPrefix}*`)).toEqual([`${keyPrefix}not-found:${minutesAgo(5).getTime()}`]);
     });
 
@@ -203,8 +203,8 @@ describe('RedisObservationAdapter', () => {
         expect(await client.hget(`${keyPrefix}not-found:${now.getTime() - 30000}`, '10.0.0.1')).toBe('2');
         expect(await client.pttl(`${keyPrefix}not-found:${now.getTime() - 30000}`)).toBeLessThanOrEqual(120000);
         // the edges of a time window are accurate to one bucket: [-22s, now) includes the bucket [-30s, -20s)
-        await expect(storage.getObservation({ event: 'not-found', key: '10.0.0.1', since: new Date(now.getTime() - 22000), until: now }))
-            .resolves.toEqual({ key: '10.0.0.1', count: 2 });
+        await expect(storage.getObservation({ event: 'not-found', subject: '10.0.0.1', since: new Date(now.getTime() - 22000), until: now }))
+            .resolves.toEqual({ subject: '10.0.0.1', count: 2 });
     });
 
     it('should validate bucket size and retention', () => {
@@ -225,7 +225,55 @@ describe('RedisObservationAdapter', () => {
         const observations = await storage.getObservations({ event: 'not-found', since: minutesAgo(1), until: now });
         const spikes = new FraudDetectorService(app).detect(observations, { expected: 3 });
         expect(spikes).toEqual([
-            expect.objectContaining({ key: '10.0.0.99', count: 60 })
+            expect.objectContaining({ subject: '10.0.0.99', count: 60 })
         ]);
+    });
+
+    it('should put incident of subject', async () => {
+        const storage = createAdapter();
+        await storage.incidents.put('not-found', '10.0.0.99', 60000);
+        await expect(storage.incidents.exists('not-found', '10.0.0.99')).resolves.toBe(true);
+        await expect(storage.incidents.exists('not-found', '10.0.0.1')).resolves.toBe(false);
+        await expect(storage.incidents.exists('failed-sign-in', '10.0.0.99')).resolves.toBe(false);
+        // another process e.g. a worker of a cluster identifies the incident
+        const other = createAdapter();
+        await expect(other.incidents.exists('not-found', '10.0.0.99')).resolves.toBe(true);
+        const ttl = await client.pttl(`${keyPrefix}incident:not-found:10.0.0.99`);
+        expect(ttl).toBeGreaterThan(0);
+        expect(ttl).toBeLessThanOrEqual(60000);
+    });
+
+    it('should expire incident after its time to live', async () => {
+        const storage = createAdapter();
+        await storage.incidents.put('not-found', '10.0.0.99', 100);
+        await expect(storage.incidents.exists('not-found', '10.0.0.99')).resolves.toBe(true);
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        await expect(storage.incidents.exists('not-found', '10.0.0.99')).resolves.toBe(false);
+    });
+
+    it('should close incident of subject', async () => {
+        const storage = createAdapter();
+        await storage.incidents.put('not-found', '2001:db8::1', 60000);
+        await expect(storage.incidents.exists('not-found', '2001:db8::1')).resolves.toBe(true);
+        await storage.incidents.close('not-found', '2001:db8::1');
+        await expect(storage.incidents.exists('not-found', '2001:db8::1')).resolves.toBe(false);
+    });
+
+    it('should not prune incidents', async () => {
+        const storage = createAdapter();
+        // the subjects end with a number, like the buckets
+        await storage.incidents.put('not-found', '10.0.0.1', 60000);
+        await storage.incidents.put('not-found', 'user:1', 60000);
+        await storage.add('not-found', '10.0.0.1', 1, minutesAgo(30));
+        await storage.prune(new Date(Date.now() + 60000));
+        expect((await client.keys(`${keyPrefix}*`)).sort()).toEqual([
+            `${keyPrefix}incident:not-found:10.0.0.1`,
+            `${keyPrefix}incident:not-found:user:1`
+        ]);
+    });
+
+    it('should throw error for invalid time to live', async () => {
+        const storage = createAdapter();
+        await expect(storage.incidents.put('not-found', '10.0.0.99', 0)).rejects.toThrow();
     });
 });

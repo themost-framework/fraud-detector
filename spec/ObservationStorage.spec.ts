@@ -29,7 +29,7 @@ describe('ObservationStorage', () => {
         expect(storage).toBeInstanceOf(MemoryObservationAdapter);
     });
 
-    it('should count occurrences per key in time window', async () => {
+    it('should count occurrences per subject in time window', async () => {
         const storage = new MemoryObservationAdapter(app);
         await storage.add('not-found', '10.0.0.1', 1, minutesAgo(0.5));
         await storage.add('not-found', '10.0.0.1', 2, minutesAgo(0.2));
@@ -40,8 +40,8 @@ describe('ObservationStorage', () => {
         await storage.add('failed-sign-in', '10.0.0.1', 1, minutesAgo(0.1));
         const observations = await storage.getObservations({ event: 'not-found', since: minutesAgo(1), until: now });
         expect(observations).toEqual([
-            { key: '10.0.0.1', count: 3 },
-            { key: '10.0.0.2', count: 1 }
+            { subject: '10.0.0.1', count: 3 },
+            { subject: '10.0.0.2', count: 1 }
         ]);
     });
 
@@ -56,37 +56,37 @@ describe('ObservationStorage', () => {
         for (let i = 0; i < 20; i++) {
             await storage.add('not-found', '10.0.0.1');
             const observations = await storage.getObservations({ event: 'not-found', since: new Date(Date.now() - 60000) });
-            expect(observations).toEqual([{ key: '10.0.0.1', count: i + 1 }]);
+            expect(observations).toEqual([{ subject: '10.0.0.1', count: i + 1 }]);
         }
     });
 
-    it('should get observation of a key', async () => {
+    it('should get observation of a subject', async () => {
         const storage = new MemoryObservationAdapter(app);
         await storage.add('not-found', '10.0.0.1', 1, minutesAgo(0.5));
         await storage.add('not-found', '10.0.0.1', 2, minutesAgo(0.2));
         // outside of the time window
         await storage.add('not-found', '10.0.0.1', 5, minutesAgo(10));
         await storage.add('not-found', '10.0.0.1', 1, now);
-        // another key and another event
+        // another subject and another event
         await storage.add('not-found', '10.0.0.2', 7, minutesAgo(0.5));
         await storage.add('failed-sign-in', '10.0.0.1', 9, minutesAgo(0.5));
-        await expect(storage.getObservation({ event: 'not-found', key: '10.0.0.1', since: minutesAgo(1), until: now }))
-            .resolves.toEqual({ key: '10.0.0.1', count: 3 });
+        await expect(storage.getObservation({ event: 'not-found', subject: '10.0.0.1', since: minutesAgo(1), until: now }))
+            .resolves.toEqual({ subject: '10.0.0.1', count: 3 });
         // without until, the time window includes all occurrences since minutesAgo(1)
-        await expect(storage.getObservation({ event: 'not-found', key: '10.0.0.1', since: minutesAgo(1) }))
-            .resolves.toEqual({ key: '10.0.0.1', count: 4 });
+        await expect(storage.getObservation({ event: 'not-found', subject: '10.0.0.1', since: minutesAgo(1) }))
+            .resolves.toEqual({ subject: '10.0.0.1', count: 4 });
     });
 
-    it('should get empty observation of unknown key', async () => {
+    it('should get empty observation of unknown subject', async () => {
         const storage = new MemoryObservationAdapter(app);
         await storage.add('not-found', '10.0.0.1', 1, minutesAgo(0.5));
-        await expect(storage.getObservation({ event: 'not-found', key: '10.0.0.9', since: minutesAgo(1), until: now }))
-            .resolves.toEqual({ key: '10.0.0.9', count: 0 });
-        await expect(storage.getObservation({ event: 'unknown', key: '10.0.0.1', since: minutesAgo(1), until: now }))
-            .resolves.toEqual({ key: '10.0.0.1', count: 0 });
+        await expect(storage.getObservation({ event: 'not-found', subject: '10.0.0.9', since: minutesAgo(1), until: now }))
+            .resolves.toEqual({ subject: '10.0.0.9', count: 0 });
+        await expect(storage.getObservation({ event: 'unknown', subject: '10.0.0.1', since: minutesAgo(1), until: now }))
+            .resolves.toEqual({ subject: '10.0.0.1', count: 0 });
     });
 
-    it('should get observation of a key among thousands of keys', async () => {
+    it('should get observation of a subject among thousands of subjects', async () => {
         const storage = new MemoryObservationAdapter(app);
         // 2000 clients with one not found response each
         await Promise.all(Array.from({ length: 2000 }, (_, i) => {
@@ -97,11 +97,11 @@ describe('ObservationStorage', () => {
             return storage.add('not-found', '10.0.0.99', (i % 3) + 1, new Date(now.getTime() - (i % 60 + 1) * 1000));
         }));
         // (1 + 2 + 3) * 333 + 1
-        await expect(storage.getObservation({ event: 'not-found', key: '10.0.0.99', since: minutesAgo(1), until: now }))
-            .resolves.toEqual({ key: '10.0.0.99', count: 1999 });
+        await expect(storage.getObservation({ event: 'not-found', subject: '10.0.0.99', since: minutesAgo(1), until: now }))
+            .resolves.toEqual({ subject: '10.0.0.99', count: 1999 });
         const observations = await storage.getObservations({ event: 'not-found', since: minutesAgo(1), until: now });
         expect(observations.length).toBe(2001);
-        expect(observations.find((item) => item.key === '10.0.0.99')).toEqual({ key: '10.0.0.99', count: 1999 });
+        expect(observations.find((item) => item.subject === '10.0.0.99')).toEqual({ subject: '10.0.0.99', count: 1999 });
     });
 
     it('should throw error for invalid number of occurrences', async () => {
@@ -117,7 +117,7 @@ describe('ObservationStorage', () => {
         await storage.prune(minutesAgo(60));
         const observations = await storage.getObservations({ event: 'not-found', since: minutesAgo(120), until: now });
         expect(observations).toEqual([
-            { key: '10.0.0.1', count: 1 }
+            { subject: '10.0.0.1', count: 1 }
         ]);
     });
 
@@ -133,7 +133,61 @@ describe('ObservationStorage', () => {
         }
         const observations = await storage.getObservations({ event: 'not-found', since: minutesAgo(1), until: now });
         const spikes = app.getService(FraudDetectorService).detect(observations, { expected: 3 });
-        expect(spikes.map((item) => item.key)).toEqual(['10.0.0.99']);
+        expect(spikes.map((item) => item.subject)).toEqual(['10.0.0.99']);
         expect(spikes[0].count).toBe(60);
+    });
+
+    describe('incidents', () => {
+        afterEach(() => {
+            jest.useRealTimers();
+        });
+
+        it('should put incident of subject', async () => {
+            const storage = new MemoryObservationAdapter(app);
+            await storage.incidents.put('not-found', '10.0.0.99', 60000);
+            await expect(storage.incidents.exists('not-found', '10.0.0.99')).resolves.toBe(true);
+            // another subject and another event
+            await expect(storage.incidents.exists('not-found', '10.0.0.1')).resolves.toBe(false);
+            await expect(storage.incidents.exists('failed-sign-in', '10.0.0.99')).resolves.toBe(false);
+        });
+
+        it('should expire incident after its time to live', async () => {
+            jest.useFakeTimers({ now: now });
+            const storage = new MemoryObservationAdapter(app);
+            await storage.incidents.put('not-found', '10.0.0.99', 60000);
+            jest.setSystemTime(now.getTime() + 59999);
+            await expect(storage.incidents.exists('not-found', '10.0.0.99')).resolves.toBe(true);
+            // putting again restarts the time to live
+            await storage.incidents.put('not-found', '10.0.0.99', 60000);
+            jest.setSystemTime(now.getTime() + 60000);
+            await expect(storage.incidents.exists('not-found', '10.0.0.99')).resolves.toBe(true);
+            jest.setSystemTime(now.getTime() + 59999 + 60000);
+            await expect(storage.incidents.exists('not-found', '10.0.0.99')).resolves.toBe(false);
+        });
+
+        it('should close incident of subject', async () => {
+            const storage = new MemoryObservationAdapter(app);
+            await storage.incidents.put('not-found', '10.0.0.99', 60000);
+            await storage.incidents.close('not-found', '10.0.0.99');
+            await expect(storage.incidents.exists('not-found', '10.0.0.99')).resolves.toBe(false);
+            // closing an incident which is not open does nothing
+            await expect(storage.incidents.close('unknown', '10.0.0.99')).resolves.toBeUndefined();
+        });
+
+        it('should prune expired incidents only', async () => {
+            jest.useFakeTimers({ now: now });
+            const storage = new MemoryObservationAdapter(app);
+            await storage.incidents.put('not-found', '10.0.0.98', 1000);
+            await storage.incidents.put('not-found', '10.0.0.99', 60000);
+            jest.setSystemTime(now.getTime() + 1000);
+            await storage.prune(new Date(now.getTime() + 3600000));
+            const expirations = (storage.incidents as any).expirations as Map<string, Map<string, number>>;
+            expect(Array.from(expirations.get('not-found')!.keys())).toEqual(['10.0.0.99']);
+        });
+
+        it('should throw error for invalid time to live', async () => {
+            const storage = new MemoryObservationAdapter(app);
+            await expect(storage.incidents.put('not-found', '10.0.0.99', 0)).rejects.toThrow();
+        });
     });
 });

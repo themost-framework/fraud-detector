@@ -1,6 +1,7 @@
 import { Redis, RedisOptions } from 'ioredis';
 import { Observation } from './FraudDetectorService';
-import { ObservationKeyQuery, ObservationQuery, ObservationStorage } from './ObservationStorage';
+import { ObservationSubjectQuery, ObservationQuery, ObservationStorage } from './ObservationStorage';
+import { Incidents } from './Incidents';
 
 export declare interface RedisObservationAdapterOptions extends RedisOptions {
     /**
@@ -16,14 +17,49 @@ export declare interface RedisObservationAdapterOptions extends RedisOptions {
 }
 
 /**
+ * Incidents in redis: an incident is a key `incident:<event>:<subject>` which expires after its time to live
+ */
+export class RedisIncidents implements Incidents {
+
+    static readonly PREFIX = 'incident:';
+
+    constructor(private readonly client: Redis) {
+    }
+
+    private keyOf(event: string, subject: string): string {
+        return `${RedisIncidents.PREFIX}${event}:${subject}`;
+    }
+
+    async put(event: string, subject: string, ttl: number): Promise<void> {
+        if (!(ttl > 0)) {
+            throw new Error('The time to live must be a positive number');
+        }
+        await this.client.set(this.keyOf(event, subject), '1', 'PX', Math.ceil(ttl));
+    }
+
+    async exists(event: string, subject: string): Promise<boolean> {
+        return (await this.client.exists(this.keyOf(event, subject))) === 1;
+    }
+
+    async close(event: string, subject: string): Promise<void> {
+        await this.client.unlink(this.keyOf(event, subject));
+    }
+}
+
+/**
  * An observation storage that keeps counters in redis by using ioredis.
  *
  * Each event has a hash per time bucket: `<event>:<bucket start>` where the fields are
- * the observed keys and the values are their counts e.g.
+ * the observed subjects and the values are their counts e.g.
  * ```
  * HINCRBY fraud-detector:not-found:1796472540000 10.0.0.1 1
  * ```
  * Buckets expire automatically after `retention` milliseconds.
+ *
+ * An incident is a key `incident:<event>:<subject>` which expires after its time to live e.g.
+ * ```
+ * SET fraud-detector:incident:not-found:10.0.0.1 1 PX 600000
+ * ```
  *
  * Configuration: `settings/fraudDetector/redis` contains ioredis options e.g.
  * ```json
@@ -35,6 +71,7 @@ export class RedisObservationAdapter extends ObservationStorage {
     public readonly client: Redis;
     public readonly bucketSize: number;
     public readonly retention: number;
+    public readonly incidents: RedisIncidents;
 
     constructor(app: any, options?: RedisObservationAdapterOptions) {
         super(app);
@@ -53,6 +90,7 @@ export class RedisObservationAdapter extends ObservationStorage {
         this.bucketSize = bucketSize!;
         this.retention = retention!;
         this.client = new Redis(redisOptions);
+        this.incidents = new RedisIncidents(this.client);
     }
 
     /**
@@ -78,13 +116,13 @@ export class RedisObservationAdapter extends ObservationStorage {
         return buckets;
     }
 
-    async add(event: string, key: string, count: number = 1, timestamp: Date = new Date()): Promise<void> {
+    async add(event: string, subject: string, count: number = 1, timestamp: Date = new Date()): Promise<void> {
         if (!(count > 0)) {
             throw new Error('The number of occurrences must be a positive number');
         }
         const bucket = this.bucketOf(event, timestamp.getTime());
         const results = await this.client.multi()
-            .hincrby(bucket, key, count)
+            .hincrby(bucket, subject, count)
             .pexpire(bucket, this.retention)
             .exec();
         const failed = results && results.find(([err]) => err != null);
@@ -93,10 +131,10 @@ export class RedisObservationAdapter extends ObservationStorage {
         }
     }
 
-    async getObservation(query: ObservationKeyQuery): Promise<Observation> {
+    async getObservation(query: ObservationSubjectQuery): Promise<Observation> {
         const buckets = this.bucketsOf(query);
         const pipeline = this.client.pipeline();
-        buckets.forEach((bucket) => pipeline.hget(bucket, query.key));
+        buckets.forEach((bucket) => pipeline.hget(bucket, query.subject));
         const results = (await pipeline.exec()) || [];
         let count = 0;
         for (const [err, value] of results) {
@@ -105,7 +143,7 @@ export class RedisObservationAdapter extends ObservationStorage {
             }
             count += value ? parseInt(value as string, 10) : 0;
         }
-        return { key: query.key, count };
+        return { subject: query.subject, count };
     }
 
     async getObservations(query: ObservationQuery): Promise<Observation[]> {
@@ -118,13 +156,16 @@ export class RedisObservationAdapter extends ObservationStorage {
             if (err) {
                 throw err;
             }
-            for (const [key, count] of Object.entries(value as Record<string, string>)) {
-                counts.set(key, (counts.get(key) || 0) + parseInt(count, 10));
+            for (const [subject, count] of Object.entries(value as Record<string, string>)) {
+                counts.set(subject, (counts.get(subject) || 0) + parseInt(count, 10));
             }
         }
-        return Array.from(counts, ([key, count]) => ({ key, count }));
+        return Array.from(counts, ([subject, count]) => ({ subject, count }));
     }
 
+    /**
+     * Removes buckets which end before the given time. Incidents are not removed: they expire after their time to live
+     */
     async prune(before: Date): Promise<void> {
         const time = before.getTime();
         const keyPrefix = this.client.options.keyPrefix || '';
@@ -140,9 +181,13 @@ export class RedisObservationAdapter extends ObservationStorage {
             const expired = keys
                 .map((key) => key.substring(keyPrefix.length))
                 .filter((bucket) => {
+                    // incidents end with a subject, which may also be a number
+                    if (bucket.startsWith(RedisIncidents.PREFIX)) {
+                        return false;
+                    }
                     // a bucket is removed when it ends before the given time
-                    const start = parseInt(bucket.substring(bucket.lastIndexOf(':') + 1), 10);
-                    return Number.isFinite(start) && start + this.bucketSize <= time;
+                    const suffix = bucket.substring(bucket.lastIndexOf(':') + 1);
+                    return /^\d+$/.test(suffix) && parseInt(suffix, 10) + this.bucketSize <= time;
                 });
             if (expired.length) {
                 await this.client.unlink(...expired);

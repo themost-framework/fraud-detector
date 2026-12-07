@@ -31,16 +31,16 @@ Count the events per subject in a time window (e.g. `404` responses per remote a
 ```javascript
 const service = app.getService(FraudDetectorService);
 const spikes = service.detect([
-    { key: '10.0.1.1', count: 2 },
-    { key: '10.0.1.2', count: 4 },
-    { key: '10.0.0.66', count: 15 },
-    { key: '10.0.0.99', count: 500 }
+    { subject: '10.0.1.1', count: 2 },
+    { subject: '10.0.1.2', count: 4 },
+    { subject: '10.0.0.66', count: 15 },
+    { subject: '10.0.0.99', count: 500 }
 ], {
     expected: 3 // a client gets an average of 3 not found responses per minute
 });
 // [
-//   { key: '10.0.0.99', count: 500, probability: 2.4e-15 },
-//   { key: '10.0.0.66', count: 15, probability: 7.06e-7 }
+//   { subject: '10.0.0.99', count: 500, probability: 2.4e-15 },
+//   { subject: '10.0.0.66', count: 15, probability: 7.06e-7 }
 // ]
 ```
 
@@ -90,7 +90,7 @@ service.events.set('failed-sign-in', { name: 'failed-sign-in', expected: 2 });
 const service = app.getService(FraudDetectorService);
 const subscription = service.detected.subscribe(({ event, expected, threshold, spikes }) => {
     if (event === 'not-found') {
-        spikes.forEach((spike) => blockClient(spike.key));
+        spikes.forEach((spike) => blockClient(spike.subject));
     }
 });
 // stop handling spikes
@@ -117,7 +117,7 @@ Listeners run synchronously, one after the other, before `detect()` returns. An 
 
 ## Storing observations
 
-`ObservationStorage` is an abstract storage for occurrences of events per key. Each event (e.g. `not-found`, `failed-sign-in`) is a separate stream. Register an implementation as a strategy:
+`ObservationStorage` is an abstract storage for occurrences of events per subject. Each event (e.g. `not-found`, `failed-sign-in`) is a separate stream. Register an implementation as a strategy:
 
 ```javascript
 import { ObservationStorage, MemoryObservationAdapter } from '@themost/fraud-detector';
@@ -138,13 +138,13 @@ app.use((req, res, next) => {
 });
 ```
 
-To check a single subject, e.g. the client of the current request, read only its observation with `getObservation()`. It does not read the occurrences of other keys, so it stays fast with thousands of clients:
+To check a single subject, e.g. the client of the current request, read only its observation with `getObservation()`. It does not read the occurrences of other subjects, so it stays fast with thousands of clients:
 
 ```javascript
 const storage = app.getService(ObservationStorage);
 const observation = await storage.getObservation({
     event: 'not-found',
-    key: req.ip,
+    subject: req.ip,
     since: new Date(Date.now() - 60000) // the last minute
 });
 const spikes = app.getService(FraudDetectorService).detect([observation], 'not-found');
@@ -153,7 +153,7 @@ if (spikes.length) {
 }
 ```
 
-To check all subjects at once, e.g. in a scheduled job, read the observations of all keys with `getObservations()`:
+To check all subjects at once, e.g. in a scheduled job, read the observations of all subjects with `getObservations()`:
 
 ```javascript
 const observations = await storage.getObservations({
@@ -167,14 +167,45 @@ await storage.prune(new Date(Date.now() - 3600000));
 
 | Method | Description |
 |---|---|
-| `add(event, key, count?, timestamp?)` | Records `count` (default: 1) occurrences of an event for a key at `timestamp` (default: now) |
-| `getObservation({ event, key, since, until? })` | Returns `{ key, count }` of a single key with occurrences in `[since, until)`, with `count: 0` when there are none |
-| `getObservations({ event, since, until? })` | Returns `{ key, count }` per key with occurrences in `[since, until)`. Keys without occurrences are not included |
+| `add(event, subject, count?, timestamp?)` | Records `count` (default: 1) occurrences of an event for a subject at `timestamp` (default: now) |
+| `getObservation({ event, subject, since, until? })` | Returns `{ subject, count }` of a single subject with occurrences in `[since, until)`, with `count: 0` when there are none |
+| `getObservations({ event, since, until? })` | Returns `{ subject, count }` per subject with occurrences in `[since, until)`. Subjects without occurrences are not included |
 | `prune(before)` | Removes occurrences older than `before` |
+| `incidents` | The incidents of subjects, see below |
+
+### Incidents
+
+An incident is opened for a subject that the application has decided to act on, e.g. a client which is blocked because of a spike. `storage.incidents` keeps them in the storage, so every process (e.g. the workers of a cluster behind a load balancer) can identify them. An incident stays open for its time to live, unless it is closed before:
+
+| Method | Description |
+|---|---|
+| `incidents.put(event, subject, ttl)` | Opens an incident of a subject for an event for `ttl` milliseconds. Putting it again restarts its time to live |
+| `incidents.exists(event, subject)` | Returns `true` if the subject has an open incident for the event, whose time to live has not expired |
+| `incidents.close(event, subject)` | Closes the incident of a subject before its time to live expires |
+
+```javascript
+const storage = app.getService(ObservationStorage);
+// reject requests of blocked clients
+app.use(async (req, res, next) => {
+    if (await storage.incidents.exists('not-found', req.ip)) {
+        return res.status(429).set('Retry-After', '600').send('Too Many Requests');
+    }
+    next();
+});
+// block a client with a spike of not found responses for 10 minutes
+const spikes = app.getService(FraudDetectorService).detect([observation], 'not-found');
+if (spikes.length) {
+    await storage.incidents.put('not-found', req.ip, 600000);
+}
+// unblock a client
+await storage.incidents.close('not-found', '10.0.0.99');
+```
+
+Call `incidents.put()` after `detect()` and await it, as above. A listener of `detected` runs synchronously, so a request that follows immediately may not see an incident put inside the listener yet.
 
 Without `until`, the time window includes all occurrences since `since`, even those recorded in the current millisecond.
 
-`MemoryObservationAdapter` keeps occurrences in memory. Use it for testing and single-process applications: occurrences are not shared between processes and are lost on restart. For other cases, use `RedisObservationAdapter` or extend `ObservationStorage` and implement `add()`, `getObservation()`, `getObservations()` and `prune()`.
+`MemoryObservationAdapter` keeps occurrences and incidents in memory. Use it for testing and single-process applications: occurrences are not shared between processes and are lost on restart. For other cases, use `RedisObservationAdapter` or extend `ObservationStorage` and implement `add()`, `getObservation()`, `getObservations()` and `prune()`, and provide `incidents`, an object that implements the `Incidents` interface (`put()`, `exists()` and `close()`).
 
 ### Redis
 
@@ -219,17 +250,22 @@ Call `finalize()` to close the connection when the application stops.
 
 #### How it stores counters
 
-Each event has one redis hash per time bucket, named `<event>:<bucket start>`. The fields of the hash are the observed keys and the values are their counts:
+Each event has one redis hash per time bucket, named `<event>:<bucket start>`. The fields of the hash are the observed subjects and the values are their counts:
 
 ```
 HINCRBY fraud-detector:not-found:1796472540000 10.0.0.1 1
 PEXPIRE fraud-detector:not-found:1796472540000 3600000
 ```
 
-- `add()` increments the counter of the key in the bucket of the timestamp and sets the expiration of the bucket.
-- `getObservation()` reads the counter of the key from each bucket of the time window (`HGET`) and sums them.
-- `getObservations()` reads all counters of each bucket of the time window (`HGETALL`) and sums them per key.
+- `add()` increments the counter of the subject in the bucket of the timestamp and sets the expiration of the bucket.
+- `getObservation()` reads the counter of the subject from each bucket of the time window (`HGET`) and sums them.
+- `getObservations()` reads all counters of each bucket of the time window (`HGETALL`) and sums them per subject.
 - Buckets expire `retention` milliseconds after their last occurrence, so calling `prune()` is optional. `prune()` scans the keys under `keyPrefix` and removes buckets that end before the given time.
+- An incident is a key named `incident:<event>:<subject>`, which expires after its time to live (`SET ... PX <ttl>`). `incidents.exists()` checks that the key exists (`EXISTS`) and `incidents.close()` removes it. `prune()` does not remove incidents. Avoid event names that start with `incident:`: `prune()` skips their buckets, which are removed only when they expire.
+
+```
+SET fraud-detector:incident:not-found:10.0.0.99 1 PX 600000
+```
 
 A bucket belongs to a time window when it starts before the end of the window, so occurrences near the edges may be counted or left out within one bucket. A query reads one hash per bucket: with the defaults, a time window of 1 minute reads 60 hashes and a time window of 1 hour reads 3,600, all in one pipeline. Increase `bucketSize` for long time windows e.g. `10000` for windows of an hour. The adapter uses a single redis connection and does not support redis cluster.
 
