@@ -141,8 +141,8 @@ app.use((req, res, next) => {
 To check a single subject, e.g. the client of the current request, read only its observation with `getObservation()`. It does not read the occurrences of other subjects, so it stays fast with thousands of clients:
 
 ```javascript
-const storage = app.getService(ObservationStorage);
-const observation = await storage.getObservation({
+const observationStore = app.getService(ObservationStorage);
+const observation = await observationStore.getObservation({
     event: 'not-found',
     subject: req.ip,
     since: new Date(Date.now() - 60000) // the last minute
@@ -156,13 +156,13 @@ if (spikes.length) {
 To check all subjects at once, e.g. in a scheduled job, read the observations of all subjects with `getObservations()`:
 
 ```javascript
-const observations = await storage.getObservations({
+const observations = await observationStore.getObservations({
     event: 'not-found',
     since: new Date(Date.now() - 60000) // the last minute
 });
 const spikes = app.getService(FraudDetectorService).detect(observations, 'not-found');
 // remove occurrences older than one hour
-await storage.prune(new Date(Date.now() - 3600000));
+await observationStore.prune(new Date(Date.now() - 3600000));
 ```
 
 | Method | Description |
@@ -175,7 +175,7 @@ await storage.prune(new Date(Date.now() - 3600000));
 
 ### Incidents
 
-An incident is opened for a subject that the application has decided to act on, e.g. a client which is blocked because of a spike. `storage.incidents` keeps them in the storage, so every process (e.g. the workers of a cluster behind a load balancer) can identify them. An incident stays open for its time to live, unless it is closed before:
+An incident is opened for a subject that the application has decided to act on, e.g. a client which is blocked because of a spike. `observationStore.incidents` keeps them in the observationStore, so every process (e.g. the workers of a cluster behind a load balancer) can identify them. An incident stays open for its time to live, unless it is closed before:
 
 | Method | Description |
 |---|---|
@@ -184,30 +184,30 @@ An incident is opened for a subject that the application has decided to act on, 
 | `incidents.close(event, subject)` | Closes the incident of a subject before its time to live expires |
 
 ```javascript
-const storage = app.getService(ObservationStorage);
+const observationStore = app.getService(ObservationStorage);
 // block a client with a spike of not found responses for 10 minutes
 const spikes = app.getService(FraudDetectorService).detect([observation], 'not-found');
 if (spikes.length) {
-    await storage.incidents.put('not-found', req.ip, 600000);
+    await observationStore.incidents.put('not-found', req.ip, 600000);
 }
 // unblock a client
-await storage.incidents.close('not-found', '10.0.0.99');
+await observationStore.incidents.close('not-found', '10.0.0.99');
 ```
 
 Call `incidents.put()` after `detect()` and await it, as above. A listener of `detected` runs synchronously, so a request that follows immediately may not see an incident put inside the listener yet.
 
-### Fraud detectors
+### Detectors
 
-`fraudDetector()` returns an express request handler which rejects the requests of subjects with an open incident for an event. Use it after the middleware of the data application: the handler gets `ObservationStorage` from the application of the request context (`req.context.application`).
+`detector()` returns an express request handler which rejects the requests of subjects with an open incident for an event. Use it after the middleware of the data application: the handler gets `ObservationStorage` from the application of the request context (`req.context.application`).
 
 ```javascript
-import { fraudDetector } from '@themost/fraud-detector';
+import { detector } from '@themost/fraud-detector';
 
 app.use(dataApp.middleware(app));
 // reject clients with an open not found incident
-app.use(fraudDetector({ event: 'not-found', retryAfter: 600 }));
+app.use(detector({ event: 'not-found', retryAfter: 600 }));
 // reject users with an open failed sign-in incident
-app.use(fraudDetector({
+app.use(detector({
     event: 'failed-sign-in',
     subject: (req) => req.context.user && req.context.user.name,
     status: 403,
@@ -225,22 +225,22 @@ app.use(fraudDetector({
 
 A rejected request is passed to the error handlers of the application as an `HttpError` of `@themost/common`, so it gets the same response format as other errors. Use one fraud detector per event.
 
-### Fraud observers
+### Error observers
 
-`fraudObserver()` returns an express error handler which records errors of an event, e.g. 404 errors, and opens an incident for the subject of the request when its observation is a spike. Fraud detectors then reject the following requests of the subject. Use it after the middleware of the data application and before the error handler which sends the response: the handler gets `ObservationStorage` and `FraudDetectorService` from the application of the request context, and the event must be configured in `settings/fraudDetector/events`.
+`errorObserver()` returns an express error handler which records errors of an event, e.g. 404 errors, and opens an incident for the subject of the request when its observation is a spike. Detectors then reject the following requests of the subject. Use it after the middleware of the data application and before the error handler which sends the response: the handler gets `ObservationStorage` and `FraudDetectorService` from the application of the request context, and the event must be configured in `settings/fraudDetector/events`.
 
 ```javascript
 import { HttpError } from '@themost/common';
-import { fraudDetector, fraudObserver } from '@themost/fraud-detector';
+import { detector, errorObserver } from '@themost/fraud-detector';
 
 app.use(dataApp.middleware(app));
-app.use(fraudDetector({ event: 'not-found' }));
+app.use(detector({ event: 'not-found' }));
 // ... routes ...
 app.use((req, res, next) => next(new HttpError(404)));
 // record 404 errors and block clients with a spike for 10 minutes
-app.use(fraudObserver({ event: 'not-found', when: 404, ttl: 600000 }));
+app.use(errorObserver({ event: 'not-found', when: 404, ttl: 600000 }));
 // record 401 and 403 errors of signed-in users
-app.use(fraudObserver({
+app.use(errorObserver({
     event: 'forbidden',
     when: [401, 403],
     ttl: 600000,
@@ -262,14 +262,14 @@ app.use((err, req, res, next) => {
 | `status` | `429` | The status code of the request which opens an incident |
 | `message` | `Too Many Requests` | The message of the request which opens an incident |
 
-The error of the request which opens an incident is replaced by an `HttpError` with `status` and `message`, and a `Retry-After` header of `ttl` in seconds. Other errors, observed or not, are passed to the next error handler as they are. Use one fraud observer per event.
+The error of the request which opens an incident is replaced by an `HttpError` with `status` and `message`, and a `Retry-After` header of `ttl` in seconds. Other errors, observed or not, are passed to the next error handler as they are. Use one error observer per event.
 
-To observe many events with one handler, pass a list of the same options to `fraudObservers()`:
+To observe many events with one handler, pass a list of the same options to `errorObservers()`:
 
 ```javascript
-import { fraudObservers } from '@themost/fraud-detector';
+import { errorObservers } from '@themost/fraud-detector';
 
-app.use(fraudObservers([
+app.use(errorObservers([
     { event: 'not-found', when: 404, ttl: 600000 },
     { event: 'forbidden', when: [401, 403], ttl: 600000, status: 403, message: 'Forbidden' }
 ]));

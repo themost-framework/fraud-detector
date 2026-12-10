@@ -4,7 +4,7 @@ import type {} from '@themost/express';
 import { HttpError } from '@themost/common';
 import { ObservationStorage } from './ObservationStorage';
 
-export declare interface FraudDetectorOptions {
+export declare interface DetectorOptions {
     /** The name of the event whose incidents are validated e.g. "not-found" */
     event: string;
     /**
@@ -27,30 +27,30 @@ export declare interface FraudDetectorOptions {
  * so it must be used after the middleware of the data application e.g.
  * ```javascript
  * app.use(dataApp.middleware(app));
- * app.use(fraudDetector({ event: 'not-found', retryAfter: 600 }));
+ * app.use(detector({ event: 'not-found', retryAfter: 600 }));
  * ```
  * A rejected request is passed to the error handlers of the application as an `HttpError`.
  */
-export function fraudDetector(options: FraudDetectorOptions): RequestHandler {
+export function detector(options: DetectorOptions): RequestHandler {
     if (options == null || typeof options.event !== 'string' || options.event.length === 0) {
-        throw new Error('The event of a fraud detector must be a non-empty string');
+        throw new Error('The event of a detector must be a non-empty string');
     }
     const { event, subject = (req: Request) => req.ip, status = 429, message = 'Too Many Requests', retryAfter } = options;
     return async (req: Request, res: Response, next: NextFunction) => {
         try {
             const application = req.context && req.context.application;
             if (application == null) {
-                return next(new Error('The request context is not available. Use the middleware of the data application before fraud detectors.'));
+                return next(new Error('The request context is not available. Use the middleware of the data application before detectors.'));
             }
             const value = subject(req);
             if (value == null || value.length === 0) {
                 return next();
             }
-            const storage = application.getService(ObservationStorage);
-            if (storage == null) {
+            const observationStore = application.getService(ObservationStorage);
+            if (observationStore == null) {
                 return next(new Error('The observation storage is not available. Register a strategy for ObservationStorage.'));
             }
-            if (await storage.incidents.exists(event, value)) {
+            if (await observationStore.incidents.exists(event, value)) {
                 if (retryAfter != null) {
                     res.set('Retry-After', String(retryAfter));
                 }

@@ -3,17 +3,17 @@ import { Server } from 'http';
 import request from 'superagent';
 import { ExpressDataApplication } from '@themost/express';
 import { DataCacheStrategy } from '@themost/data';
-import { fraudDetector, MemoryObservationAdapter, ObservationStorage } from '@themost/fraud-detector';
+import { detector, MemoryObservationAdapter, ObservationStorage } from '@themost/fraud-detector';
 import { useNoopDataAdapter } from './NoopDataAdapter';
 
 declare interface DataCacheStrategyWithFinalize {
     finalize?: () => Promise<void>;
 }
 
-describe('fraudDetector', () => {
+describe('detector', () => {
 
     let dataApp: ExpressDataApplication;
-    let storage: ObservationStorage;
+    let observationStore: ObservationStorage;
     let server: Server | undefined;
 
     /**
@@ -26,7 +26,7 @@ describe('fraudDetector', () => {
         app.get('/', (req, res) => {
             res.send('Hello');
         });
-        // send the message of errors e.g. an HttpError of a fraud detector
+        // send the message of errors e.g. an HttpError of a detector
         app.use((err: any, req: Request, res: Response, next: NextFunction) => {
             res.status(err.statusCode || 500).send(err.message);
         });
@@ -47,7 +47,7 @@ describe('fraudDetector', () => {
         dataApp = new ExpressDataApplication();
         useNoopDataAdapter(dataApp);
         dataApp.useStrategy(ObservationStorage, MemoryObservationAdapter);
-        storage = dataApp.getService(ObservationStorage);
+        observationStore = dataApp.getService(ObservationStorage);
     });
 
     afterEach(async () => {
@@ -58,7 +58,7 @@ describe('fraudDetector', () => {
         }
         for (const event of ['not-found', 'failed-sign-in']) {
             for (const subject of ['10.0.0.99', '10.0.1.1', 'alice']) {
-                await storage.incidents.close(event, subject);
+                await observationStore.incidents.close(event, subject);
             }
         }
     });
@@ -71,15 +71,15 @@ describe('fraudDetector', () => {
     });
 
     it('should pass requests without incidents', async () => {
-        const target = serve(dataApp.middleware(), fraudDetector({ event: 'not-found' }));
+        const target = serve(dataApp.middleware(), detector({ event: 'not-found' }));
         const res = await get(target, '10.0.1.1');
         expect(res.status).toBe(200);
         expect(res.text).toBe('Hello');
     });
 
     it('should reject requests of subjects with open incidents', async () => {
-        await storage.incidents.put('not-found', '10.0.0.99', 60000);
-        const target = serve(dataApp.middleware(), fraudDetector({ event: 'not-found', retryAfter: 60 }));
+        await observationStore.incidents.put('not-found', '10.0.0.99', 60000);
+        const target = serve(dataApp.middleware(), detector({ event: 'not-found', retryAfter: 60 }));
         const res = await get(target, '10.0.0.99');
         expect(res.status).toBe(429);
         expect(res.text).toBe('Too Many Requests');
@@ -89,17 +89,17 @@ describe('fraudDetector', () => {
     });
 
     it('should validate incidents of its event only', async () => {
-        await storage.incidents.put('failed-sign-in', '10.0.0.99', 60000);
-        const target = serve(dataApp.middleware(), fraudDetector({ event: 'not-found' }));
+        await observationStore.incidents.put('failed-sign-in', '10.0.0.99', 60000);
+        const target = serve(dataApp.middleware(), detector({ event: 'not-found' }));
         expect((await get(target, '10.0.0.99')).status).toBe(200);
     });
 
     it('should use one detector per event', async () => {
-        await storage.incidents.put('failed-sign-in', '10.0.0.99', 60000);
+        await observationStore.incidents.put('failed-sign-in', '10.0.0.99', 60000);
         const target = serve(
             dataApp.middleware(),
-            fraudDetector({ event: 'not-found' }),
-            fraudDetector({ event: 'failed-sign-in', status: 403, message: 'Forbidden' })
+            detector({ event: 'not-found' }),
+            detector({ event: 'failed-sign-in', status: 403, message: 'Forbidden' })
         );
         const res = await get(target, '10.0.0.99');
         expect(res.status).toBe(403);
@@ -109,16 +109,16 @@ describe('fraudDetector', () => {
     });
 
     it('should pass requests after an incident is closed', async () => {
-        await storage.incidents.put('not-found', '10.0.0.99', 60000);
-        const target = serve(dataApp.middleware(), fraudDetector({ event: 'not-found' }));
+        await observationStore.incidents.put('not-found', '10.0.0.99', 60000);
+        const target = serve(dataApp.middleware(), detector({ event: 'not-found' }));
         expect((await get(target, '10.0.0.99')).status).toBe(429);
-        await storage.incidents.close('not-found', '10.0.0.99');
+        await observationStore.incidents.close('not-found', '10.0.0.99');
         expect((await get(target, '10.0.0.99')).status).toBe(200);
     });
 
     it('should use subject of request', async () => {
-        await storage.incidents.put('failed-sign-in', 'alice', 60000);
-        const target = serve(dataApp.middleware(), fraudDetector({
+        await observationStore.incidents.put('failed-sign-in', 'alice', 60000);
+        const target = serve(dataApp.middleware(), detector({
             event: 'failed-sign-in',
             subject: (req) => req.get('X-User')
         }));
@@ -129,14 +129,14 @@ describe('fraudDetector', () => {
     });
 
     it('should throw error without request context', async () => {
-        const target = serve(fraudDetector({ event: 'not-found' }));
+        const target = serve(detector({ event: 'not-found' }));
         const res = await get(target, '10.0.1.1');
         expect(res.status).toBe(500);
         expect(res.text).toMatch(/request context is not available/);
     });
 
     it('should validate options', () => {
-        expect(() => fraudDetector({ event: '' })).toThrow();
-        expect(() => fraudDetector(undefined as any)).toThrow();
+        expect(() => detector({ event: '' })).toThrow();
+        expect(() => detector(undefined as any)).toThrow();
     });
 });

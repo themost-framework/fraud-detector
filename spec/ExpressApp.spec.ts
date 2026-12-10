@@ -5,7 +5,7 @@ import { ExpressDataApplication } from '@themost/express';
 import { DataCacheStrategy } from '@themost/data';
 import { useNoopDataAdapter } from './NoopDataAdapter';
 import { HttpError } from '@themost/common';
-import { FraudDetectorService, ObservationStorage, RedisObservationAdapter, fraudDetector, fraudObserver } from '@themost/fraud-detector';
+import { FraudDetectorService, ObservationStorage, RedisObservationAdapter, detector, errorObserver } from '@themost/fraud-detector';
 
 declare interface DataCacheStrategyWithFinalize {
     finalize?: () => Promise<void>;
@@ -51,7 +51,7 @@ function createWorker(): Worker {
     // set req.context, which gives access to the services of the data application
     app.use(dataApp.middleware(app));
     // reject requests of blocked clients: the storage shares them between workers
-    app.use(fraudDetector({ event: NOT_FOUND, retryAfter: BLOCK_TTL / 1000 }));
+    app.use(detector({ event: NOT_FOUND, retryAfter: BLOCK_TTL / 1000 }));
 
     app.get('/', (req, res) => {
         res.send('A sample application which demonstrates the use of Express with FraudDetectorService');
@@ -62,7 +62,7 @@ function createWorker(): Worker {
         next(new HttpError(404));
     });
     // record 404 errors and block clients with much more than expected in all workers
-    app.use(fraudObserver({ event: NOT_FOUND, when: 404, ttl: BLOCK_TTL }));
+    app.use(errorObserver({ event: NOT_FOUND, when: 404, ttl: BLOCK_TTL }));
     // send errors e.g. 404 Not Found or 429 Too Many Requests
     app.use((err: any, req: Request, res: Response, next: NextFunction) => {
         res.status(err.statusCode || 500).send(err.message);
@@ -104,9 +104,9 @@ describe('Express Application', () => {
 
     afterEach(async () => {
         // start each test with an empty storage and without blocked clients
-        const storage = worker.dataApp.getService(ObservationStorage);
-        await storage.prune(new Date(Date.now() + 60000));
-        await Promise.all(clients.map((client) => storage.incidents.close(NOT_FOUND, client)));
+        const observationStore = worker.dataApp.getService(ObservationStorage);
+        await observationStore.prune(new Date(Date.now() + 60000));
+        await Promise.all(clients.map((client) => observationStore.incidents.close(NOT_FOUND, client)));
     });
 
     afterAll(async () => {

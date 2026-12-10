@@ -5,7 +5,7 @@ import { HttpError } from '@themost/common';
 import { ObservationStorage } from './ObservationStorage';
 import { FraudDetectorService } from './FraudDetectorService';
 
-export declare interface FraudObserverOptions {
+export declare interface ErrorObserverOptions {
     /** The name of the event to observe e.g. "not-found". The event must be configured in FraudDetectorService. */
     event: string;
     /**
@@ -47,12 +47,12 @@ declare interface ObserveResult {
  */
 declare type ObserveFunction = (err: any, req: Request) => Promise<ObserveResult>;
 
-function createObserve(options: FraudObserverOptions): ObserveFunction {
+function createObserve(options: ErrorObserverOptions): ObserveFunction {
     if (options == null || typeof options.event !== 'string' || options.event.length === 0) {
-        throw new Error('The event of a fraud observer must be a non-empty string');
+        throw new Error('The event of a error observer must be a non-empty string');
     }
     if (typeof options.ttl !== 'number' || !(options.ttl > 0)) {
-        throw new Error('The ttl of a fraud observer must be a positive number');
+        throw new Error('The ttl of a error observer must be a positive number');
     }
     const { when } = options;
     let matches: (err: any, req: Request) => boolean;
@@ -63,7 +63,7 @@ function createObserve(options: FraudObserverOptions): ObserveFunction {
     } else if (typeof when === 'function') {
         matches = when;
     } else {
-        throw new Error('The errors of a fraud observer must be a status code, a list of status codes or a function');
+        throw new Error('The errors of a error observer must be a status code, a list of status codes or a function');
     }
     const {
         event,
@@ -79,23 +79,23 @@ function createObserve(options: FraudObserverOptions): ObserveFunction {
         }
         const application = req.context && req.context.application;
         if (application == null) {
-            return { error: new Error('The request context is not available. Use the middleware of the data application before fraud observers.') };
+            return { error: new Error('The request context is not available. Use the middleware of the data application before error observers.') };
         }
         const value = subject(req);
         if (value == null || value.length === 0) {
             return { error: err };
         }
-        const storage = application.getService(ObservationStorage);
-        if (storage == null) {
+        const observationStore = application.getService(ObservationStorage);
+        if (observationStore == null) {
             return { error: new Error('The observation storage is not available. Register a strategy for ObservationStorage.') };
         }
         const service = application.getService(FraudDetectorService);
         if (service == null) {
             return { error: new Error('The fraud detector service is not available. Register FraudDetectorService.') };
         }
-        await storage.add(event, value);
+        await observationStore.add(event, value);
         // check only the subject of this request
-        const observation = await storage.getObservation({
+        const observation = await observationStore.getObservation({
             event,
             subject: value,
             since: new Date(Date.now() - window)
@@ -103,7 +103,7 @@ function createObserve(options: FraudObserverOptions): ObserveFunction {
         const spikes = service.detect([observation], event);
         if (spikes.length > 0) {
             // open an incident, which is shared by every application of the same storage
-            await storage.incidents.put(event, value, ttl);
+            await observationStore.incidents.put(event, value, ttl);
             return { error: new HttpError(status, message), retryAfter: Math.ceil(ttl / 1000) };
         }
         return { error: err };
@@ -118,15 +118,15 @@ function createObserve(options: FraudObserverOptions): ObserveFunction {
  * (`req.context.application`), so it must be used after the middleware of the data application e.g.
  * ```javascript
  * app.use(dataApp.middleware(app));
- * app.use(fraudDetector({ event: 'not-found', retryAfter: 600 }));
+ * app.use(detector({ event: 'not-found', retryAfter: 600 }));
  * // ... routes ...
  * app.use((req, res, next) => next(new HttpError(404)));
- * app.use(fraudObserver({ event: 'not-found', when: 404, ttl: 600000 }));
+ * app.use(errorObserver({ event: 'not-found', when: 404, ttl: 600000 }));
  * ```
  * The error of the request which opens an incident is replaced by an `HttpError` (429 by default) with a `Retry-After` header.
  * Other errors are passed to the next error handler as they are.
  */
-export function fraudObserver(options: FraudObserverOptions): ErrorRequestHandler {
+export function errorObserver(options: ErrorObserverOptions): ErrorRequestHandler {
     const observe = createObserve(options);
     return async (err: any, req: Request, res: Response, next: NextFunction) => {
         try {
@@ -144,7 +144,7 @@ export function fraudObserver(options: FraudObserverOptions): ErrorRequestHandle
 /**
  * Returns an error handler which observes errors of many events with one handler e.g.
  * ```javascript
- * app.use(fraudObservers([
+ * app.use(errorObservers([
  *     { event: 'not-found', when: 404, ttl: 600000 },
  *     { event: 'forbidden', when: [401, 403], ttl: 600000 }
  * ]));
@@ -153,9 +153,9 @@ export function fraudObserver(options: FraudObserverOptions): ErrorRequestHandle
  * The error of the first observer which opens an incident is passed to the next error handler.
  * Other errors are passed to the next error handler as they are.
  */
-export function fraudObservers(options: FraudObserverOptions[]): ErrorRequestHandler {
+export function errorObservers(options: ErrorObserverOptions[]): ErrorRequestHandler {
     if (!Array.isArray(options) || options.length === 0) {
-        throw new Error('The options of fraud observers must be a non-empty array');
+        throw new Error('The options of error observers must be a non-empty array');
     }
     const observers = options.map((item) => createObserve(item));
     return async (err: any, req: Request, res: Response, next: NextFunction) => {
