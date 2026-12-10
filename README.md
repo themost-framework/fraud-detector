@@ -205,7 +205,7 @@ import { detector } from '@themost/fraud-detector';
 
 app.use(dataApp.middleware(app));
 // reject clients with an open not found incident
-app.use(detector({ event: 'not-found', retryAfter: 600 }));
+app.use(detector({ event: 'not-found', retryAfter: '10m' }));
 // reject users with an open failed sign-in incident
 app.use(detector({
     event: 'failed-sign-in',
@@ -221,7 +221,7 @@ app.use(detector({
 | `subject` | `(req) => req.ip` | Returns the subject of a request. Requests without a subject are not validated |
 | `status` | `429` | The status code of a rejected request |
 | `message` | `Too Many Requests` | The message of a rejected request |
-| `retryAfter` | (none) | The number of seconds to send as `Retry-After` header of a rejected request |
+| `retryAfter` | (none) | The time to send as `Retry-After` header of a rejected request, a [duration](#durations) e.g. `'10m'` |
 
 A rejected request is passed to the error handlers of the application as an `HttpError` of `@themost/common`, so it gets the same response format as other errors. Use one fraud detector per event.
 
@@ -238,12 +238,12 @@ app.use(detector({ event: 'not-found' }));
 // ... routes ...
 app.use((req, res, next) => next(new HttpError(404)));
 // record 404 errors and block clients with a spike for 10 minutes
-app.use(errorObserver({ event: 'not-found', when: 404, ttl: 600000 }));
+app.use(errorObserver({ event: 'not-found', when: 404, ttl: '10m' }));
 // record 401 and 403 errors of signed-in users
 app.use(errorObserver({
     event: 'forbidden',
     when: [401, 403],
-    ttl: 600000,
+    ttl: '10m',
     subject: (req) => req.context.user && req.context.user.name
 }));
 // send errors
@@ -256,9 +256,9 @@ app.use((err, req, res, next) => {
 |---|---|---|
 | `event` | (required) | The name of the event to observe |
 | `when` | (required) | The errors to observe: a status code, a list of status codes or a function `(err, req) => boolean`. The status code of an error is `err.statusCode` or `err.status` |
-| `ttl` | (required) | The number of milliseconds of an opened incident |
+| `ttl` | (required) | The time to live of an opened incident, a [duration](#durations) e.g. `'10m'` |
 | `subject` | `(req) => req.ip` | Returns the subject of a request. Errors of requests without a subject are not observed |
-| `window` | `60000` | The number of milliseconds of occurrences which are checked for a spike |
+| `window` | `60` | The time window of occurrences which are checked for a spike, a [duration](#durations) e.g. `'1m'` |
 | `status` | `429` | The status code of the request which opens an incident |
 | `message` | `Too Many Requests` | The message of the request which opens an incident |
 
@@ -270,8 +270,8 @@ To observe many events with one handler, pass a list of the same options to `err
 import { errorObservers } from '@themost/fraud-detector';
 
 app.use(errorObservers([
-    { event: 'not-found', when: 404, ttl: 600000 },
-    { event: 'forbidden', when: [401, 403], ttl: 600000, status: 403, message: 'Forbidden' }
+    { event: 'not-found', when: 404, ttl: '10m' },
+    { event: 'forbidden', when: [401, 403], ttl: '10m', status: 403, message: 'Forbidden' }
 ]));
 ```
 
@@ -280,6 +280,10 @@ Every observer, in the given order, checks the original error of the request, so
 Without `until`, the time window includes all occurrences since `since`, even those recorded in the current millisecond.
 
 `MemoryObservationAdapter` keeps occurrences and incidents in memory. Use it for testing and single-process applications: occurrences are not shared between processes and are lost on restart. For other cases, use `RedisObservationAdapter` or extend `ObservationStorage` and implement `add()`, `getObservation()`, `getObservations()` and `prune()`, and provide `incidents`, an object that implements the `Incidents` interface (`put()`, `exists()` and `close()`).
+
+### Durations
+
+The time options of detectors and error observers (`retryAfter`, `ttl` and `window`) take a number of seconds, e.g. `600`, or a string with a unit of the [ms](https://github.com/vercel/ms) package, e.g. `'90s'`, `'10m'`, `'2h'` or `'1d'`. A string without a unit, e.g. `'600'`, throws an error: `ms` reads it as milliseconds, while a number means seconds.
 
 ### Redis
 

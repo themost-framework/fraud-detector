@@ -90,7 +90,7 @@ describe('errorObserver', () => {
     });
 
     it('should pass expected errors', async () => {
-        const target = serve(true, errorObserver({ event: 'not-found', when: 404, ttl: 60000 }));
+        const target = serve(true, errorObserver({ event: 'not-found', when: 404, ttl: 60 }));
         const res = await get(target, '/error/404', '10.0.1.1');
         expect(res.status).toBe(404);
         const observation = await observationStore.getObservation({ event: 'not-found', subject: '10.0.1.1', since: new Date(Date.now() - 60000) });
@@ -99,7 +99,7 @@ describe('errorObserver', () => {
     });
 
     it('should open an incident on spike', async () => {
-        const target = serve(true, errorObserver({ event: 'not-found', when: 404, ttl: 60000 }));
+        const target = serve(true, errorObserver({ event: 'not-found', when: 404, ttl: 60 }));
         const statuses = await getMany(target, '/error/404', '10.0.0.99', 12);
         // P(X >= 12 | X > 0) for λ = 3 is about 7.7e-5, the first count below the default threshold 1e-4
         expect(statuses.slice(0, 11)).toEqual(new Array(11).fill(404));
@@ -113,7 +113,7 @@ describe('errorObserver', () => {
     });
 
     it('should not observe other errors', async () => {
-        const target = serve(true, errorObserver({ event: 'not-found', when: 404, ttl: 60000 }));
+        const target = serve(true, errorObserver({ event: 'not-found', when: 404, ttl: 60 }));
         const statuses = await getMany(target, '/error/403', '10.0.0.99', 15);
         expect(statuses).toEqual(new Array(15).fill(403));
         const observation = await observationStore.getObservation({ event: 'not-found', subject: '10.0.0.99', since: new Date(Date.now() - 60000) });
@@ -121,7 +121,7 @@ describe('errorObserver', () => {
     });
 
     it('should observe a list of status codes', async () => {
-        const target = serve(true, errorObserver({ event: 'forbidden', when: [401, 403], ttl: 60000 }));
+        const target = serve(true, errorObserver({ event: 'forbidden', when: [401, 403], ttl: 60 }));
         await get(target, '/error/401', '10.0.0.99');
         await get(target, '/error/403', '10.0.0.99');
         await get(target, '/error/404', '10.0.0.99');
@@ -131,8 +131,8 @@ describe('errorObserver', () => {
 
     it('should use one observer per event', async () => {
         const target = serve(true,
-            errorObserver({ event: 'not-found', when: 404, ttl: 60000 }),
-            errorObserver({ event: 'forbidden', when: (err) => err.statusCode === 403, ttl: 30000, status: 403, message: 'Forbidden' })
+            errorObserver({ event: 'not-found', when: 404, ttl: 60 }),
+            errorObserver({ event: 'forbidden', when: (err) => err.statusCode === 403, ttl: 30, status: 403, message: 'Forbidden' })
         );
         // P(X >= 7 | X > 0) for λ = 1 is about 1.3e-4 and P(X >= 8 | X > 0) about 1.6e-5
         const statuses = await getMany(target, '/error/403', '10.0.0.99', 8);
@@ -147,7 +147,7 @@ describe('errorObserver', () => {
         const target = serve(true, errorObserver({
             event: 'forbidden',
             when: 403,
-            ttl: 60000,
+            ttl: 60,
             subject: (req) => req.get('X-User')
         }));
         // the same user from different addresses
@@ -160,7 +160,7 @@ describe('errorObserver', () => {
     });
 
     it('should throw error without request context', async () => {
-        const target = serve(false, errorObserver({ event: 'not-found', when: 404, ttl: 60000 }));
+        const target = serve(false, errorObserver({ event: 'not-found', when: 404, ttl: 60 }));
         const res = await get(target, '/error/404', '10.0.1.1');
         expect(res.status).toBe(500);
         expect(res.text).toMatch(/request context is not available/);
@@ -170,17 +170,29 @@ describe('errorObserver', () => {
 
     it('should validate options', () => {
         expect(() => errorObserver(undefined as any)).toThrow();
-        expect(() => errorObserver({ event: '', when: 404, ttl: 60000 })).toThrow();
+        expect(() => errorObserver({ event: '', when: 404, ttl: 60 })).toThrow();
         expect(() => errorObserver({ event: 'not-found', when: 404, ttl: 0 })).toThrow();
-        expect(() => errorObserver({ event: 'not-found', when: 'not-found' as any, ttl: 60000 })).toThrow();
+        expect(() => errorObserver({ event: 'not-found', when: 'not-found' as any, ttl: 60 })).toThrow();
+        expect(() => errorObserver({ event: 'not-found', when: 404, ttl: 'later' })).toThrow();
+        expect(() => errorObserver({ event: 'not-found', when: 404, ttl: '600' })).toThrow();
+        expect(() => errorObserver({ event: 'not-found', when: 404, ttl: '10m', window: -1 })).toThrow();
+    });
+
+    it('should use ttl and window with a unit', async () => {
+        const target = serve(true, errorObserver({ event: 'not-found', when: 404, ttl: '2h', window: '1m' }));
+        const statuses = await getMany(target, '/error/404', '10.0.0.99', 12);
+        expect(statuses[11]).toBe(429);
+        const res = await get(target, '/error/404', '10.0.0.99');
+        expect(res.headers['retry-after']).toBe('7200');
+        expect(await observationStore.incidents.exists('not-found', '10.0.0.99')).toBe(true);
     });
 
     describe('errorObservers', () => {
 
         it('should observe many events with one handler', async () => {
             const target = serve(true, errorObservers([
-                { event: 'not-found', when: 404, ttl: 60000 },
-                { event: 'forbidden', when: [401, 403], ttl: 30000, status: 403, message: 'Forbidden' }
+                { event: 'not-found', when: 404, ttl: 60 },
+                { event: 'forbidden', when: [401, 403], ttl: 30, status: 403, message: 'Forbidden' }
             ]));
             expect((await get(target, '/error/404', '10.0.0.99')).status).toBe(404);
             // P(X >= 8 | X > 0) for λ = 1 is about 1.6e-5, the first count below the default threshold 1e-4
@@ -198,8 +210,8 @@ describe('errorObserver', () => {
 
         it('should pass other errors', async () => {
             const target = serve(true, errorObservers([
-                { event: 'not-found', when: 404, ttl: 60000 },
-                { event: 'forbidden', when: 403, ttl: 60000 }
+                { event: 'not-found', when: 404, ttl: 60 },
+                { event: 'forbidden', when: 403, ttl: 60 }
             ]));
             const res = await get(target, '/error/400', '10.0.1.1');
             expect(res.status).toBe(400);
@@ -209,8 +221,8 @@ describe('errorObserver', () => {
         it('should use the first observer which opens an incident', async () => {
             // both observers record 404 errors
             const target = serve(true, errorObservers([
-                { event: 'not-found', when: 404, ttl: 60000 },
-                { event: 'forbidden', when: () => true, ttl: 30000, status: 403, message: 'Forbidden' }
+                { event: 'not-found', when: 404, ttl: 60 },
+                { event: 'forbidden', when: () => true, ttl: 30, status: 403, message: 'Forbidden' }
             ]));
             // the forbidden observer (λ = 1) opens an incident at the 8th error
             const statuses = await getMany(target, '/error/404', '10.0.0.99', 8);
@@ -230,7 +242,7 @@ describe('errorObserver', () => {
             expect(() => errorObservers(undefined as any)).toThrow();
             expect(() => errorObservers([])).toThrow();
             expect(() => errorObservers([
-                { event: 'not-found', when: 404, ttl: 60000 },
+                { event: 'not-found', when: 404, ttl: 60 },
                 { event: 'forbidden', when: 403, ttl: 0 }
             ])).toThrow();
         });

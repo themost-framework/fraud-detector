@@ -135,8 +135,20 @@ describe('detector', () => {
         expect(res.text).toMatch(/request context is not available/);
     });
 
+    it('should use retryAfter with a unit', async () => {
+        await observationStore.incidents.put('not-found', '10.0.0.99', 60000);
+        const target = serve(dataApp.middleware(), detector({ event: 'not-found', retryAfter: '10m' }));
+        const res = await get(target, '10.0.0.99');
+        expect(res.status).toBe(429);
+        expect(res.headers['retry-after']).toBe('600');
+    });
+
     it('should validate options', () => {
         expect(() => detector({ event: '' })).toThrow();
         expect(() => detector(undefined as any)).toThrow();
+        expect(() => detector({ event: 'not-found', retryAfter: 0 })).toThrow();
+        expect(() => detector({ event: 'not-found', retryAfter: 'soon' })).toThrow();
+        // a string without a unit is ambiguous: ms reads it as milliseconds
+        expect(() => detector({ event: 'not-found', retryAfter: '600' })).toThrow();
     });
 });

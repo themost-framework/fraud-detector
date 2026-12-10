@@ -7,3 +7,4 @@ export * from './MemoryObservationAdapter';
 export * from './RedisObservationAdapter';
 export * from './detector';
 export * from './errorObserver';
+export type { Duration } from './duration';

@@ -3,6 +3,7 @@ import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import type {} from '@themost/express';
 import { HttpError } from '@themost/common';
 import { ObservationStorage } from './ObservationStorage';
+import { Duration, toSeconds } from './duration';
 
 export declare interface DetectorOptions {
     /** The name of the event whose incidents are validated e.g. "not-found" */
@@ -16,8 +17,11 @@ export declare interface DetectorOptions {
     status?: number;
     /** The message of a rejected request. Default: the title of the status code e.g. "Too Many Requests" */
     message?: string;
-    /** The number of seconds to send as `Retry-After` header of a rejected request. Default: no header */
-    retryAfter?: number;
+    /**
+     * The time to send as `Retry-After` header of a rejected request: a number of seconds e.g. 600,
+     * or a string with a unit e.g. "10m". Default: no header
+     */
+    retryAfter?: Duration;
 }
 
 /**
@@ -27,7 +31,7 @@ export declare interface DetectorOptions {
  * so it must be used after the middleware of the data application e.g.
  * ```javascript
  * app.use(dataApp.middleware(app));
- * app.use(detector({ event: 'not-found', retryAfter: 600 }));
+ * app.use(detector({ event: 'not-found', retryAfter: '10m' }));
  * ```
  * A rejected request is passed to the error handlers of the application as an `HttpError`.
  */
@@ -35,7 +39,8 @@ export function detector(options: DetectorOptions): RequestHandler {
     if (options == null || typeof options.event !== 'string' || options.event.length === 0) {
         throw new Error('The event of a detector must be a non-empty string');
     }
-    const { event, subject = (req: Request) => req.ip, status = 429, message = 'Too Many Requests', retryAfter } = options;
+    const { event, subject = (req: Request) => req.ip, status = 429, message = 'Too Many Requests' } = options;
+    const retryAfter = options.retryAfter == null ? undefined : Math.ceil(toSeconds(options.retryAfter, 'retryAfter of a detector'));
     return async (req: Request, res: Response, next: NextFunction) => {
         try {
             const application = req.context && req.context.application;

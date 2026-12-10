@@ -22,8 +22,8 @@ function getServerAddress(server: Server) {
 }
 
 const NOT_FOUND = 'not-found';
-// a blocked client remains blocked for 60 seconds
-const BLOCK_TTL = 60000;
+// a blocked client remains blocked for one minute
+const BLOCK_TTL = '1m';
 
 declare interface Worker {
     dataApp: ExpressDataApplication;
@@ -51,7 +51,7 @@ function createWorker(): Worker {
     // set req.context, which gives access to the services of the data application
     app.use(dataApp.middleware(app));
     // reject requests of blocked clients: the storage shares them between workers
-    app.use(detector({ event: NOT_FOUND, retryAfter: BLOCK_TTL / 1000 }));
+    app.use(detector({ event: NOT_FOUND, retryAfter: BLOCK_TTL }));
 
     app.get('/', (req, res) => {
         res.send('A sample application which demonstrates the use of Express with FraudDetectorService');
