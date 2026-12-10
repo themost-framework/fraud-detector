@@ -185,13 +185,6 @@ An incident is opened for a subject that the application has decided to act on, 
 
 ```javascript
 const storage = app.getService(ObservationStorage);
-// reject requests of blocked clients
-app.use(async (req, res, next) => {
-    if (await storage.incidents.exists('not-found', req.ip)) {
-        return res.status(429).set('Retry-After', '600').send('Too Many Requests');
-    }
-    next();
-});
 // block a client with a spike of not found responses for 10 minutes
 const spikes = app.getService(FraudDetectorService).detect([observation], 'not-found');
 if (spikes.length) {
@@ -202,6 +195,87 @@ await storage.incidents.close('not-found', '10.0.0.99');
 ```
 
 Call `incidents.put()` after `detect()` and await it, as above. A listener of `detected` runs synchronously, so a request that follows immediately may not see an incident put inside the listener yet.
+
+### Fraud detectors
+
+`fraudDetector()` returns an express request handler which rejects the requests of subjects with an open incident for an event. Use it after the middleware of the data application: the handler gets `ObservationStorage` from the application of the request context (`req.context.application`).
+
+```javascript
+import { fraudDetector } from '@themost/fraud-detector';
+
+app.use(dataApp.middleware(app));
+// reject clients with an open not found incident
+app.use(fraudDetector({ event: 'not-found', retryAfter: 600 }));
+// reject users with an open failed sign-in incident
+app.use(fraudDetector({
+    event: 'failed-sign-in',
+    subject: (req) => req.context.user && req.context.user.name,
+    status: 403,
+    message: 'Forbidden'
+}));
+```
+
+| Option | Default | Description |
+|---|---|---|
+| `event` | (required) | The name of the event whose incidents are validated |
+| `subject` | `(req) => req.ip` | Returns the subject of a request. Requests without a subject are not validated |
+| `status` | `429` | The status code of a rejected request |
+| `message` | `Too Many Requests` | The message of a rejected request |
+| `retryAfter` | (none) | The number of seconds to send as `Retry-After` header of a rejected request |
+
+A rejected request is passed to the error handlers of the application as an `HttpError` of `@themost/common`, so it gets the same response format as other errors. Use one fraud detector per event.
+
+### Fraud observers
+
+`fraudObserver()` returns an express error handler which records errors of an event, e.g. 404 errors, and opens an incident for the subject of the request when its observation is a spike. Fraud detectors then reject the following requests of the subject. Use it after the middleware of the data application and before the error handler which sends the response: the handler gets `ObservationStorage` and `FraudDetectorService` from the application of the request context, and the event must be configured in `settings/fraudDetector/events`.
+
+```javascript
+import { HttpError } from '@themost/common';
+import { fraudDetector, fraudObserver } from '@themost/fraud-detector';
+
+app.use(dataApp.middleware(app));
+app.use(fraudDetector({ event: 'not-found' }));
+// ... routes ...
+app.use((req, res, next) => next(new HttpError(404)));
+// record 404 errors and block clients with a spike for 10 minutes
+app.use(fraudObserver({ event: 'not-found', when: 404, ttl: 600000 }));
+// record 401 and 403 errors of signed-in users
+app.use(fraudObserver({
+    event: 'forbidden',
+    when: [401, 403],
+    ttl: 600000,
+    subject: (req) => req.context.user && req.context.user.name
+}));
+// send errors
+app.use((err, req, res, next) => {
+    res.status(err.statusCode || 500).send(err.message);
+});
+```
+
+| Option | Default | Description |
+|---|---|---|
+| `event` | (required) | The name of the event to observe |
+| `when` | (required) | The errors to observe: a status code, a list of status codes or a function `(err, req) => boolean`. The status code of an error is `err.statusCode` or `err.status` |
+| `ttl` | (required) | The number of milliseconds of an opened incident |
+| `subject` | `(req) => req.ip` | Returns the subject of a request. Errors of requests without a subject are not observed |
+| `window` | `60000` | The number of milliseconds of occurrences which are checked for a spike |
+| `status` | `429` | The status code of the request which opens an incident |
+| `message` | `Too Many Requests` | The message of the request which opens an incident |
+
+The error of the request which opens an incident is replaced by an `HttpError` with `status` and `message`, and a `Retry-After` header of `ttl` in seconds. Other errors, observed or not, are passed to the next error handler as they are. Use one fraud observer per event.
+
+To observe many events with one handler, pass a list of the same options to `fraudObservers()`:
+
+```javascript
+import { fraudObservers } from '@themost/fraud-detector';
+
+app.use(fraudObservers([
+    { event: 'not-found', when: 404, ttl: 600000 },
+    { event: 'forbidden', when: [401, 403], ttl: 600000, status: 403, message: 'Forbidden' }
+]));
+```
+
+Every observer, in the given order, checks the original error of the request, so an error may be recorded for more than one event. When more than one observer opens an incident for the same request, the error and the `Retry-After` header of the first one are used.
 
 Without `until`, the time window includes all occurrences since `since`, even those recorded in the current millisecond.
 

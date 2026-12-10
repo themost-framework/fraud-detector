@@ -5,3 +5,5 @@ export * from './ObservationStorage';
 export * from './Incidents';
 export * from './MemoryObservationAdapter';
 export * from './RedisObservationAdapter';
+export * from './fraudDetector';
+export * from './fraudObserver';

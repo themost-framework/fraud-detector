@@ -3,7 +3,9 @@ import { Server } from 'http';
 import request from 'superagent';
 import { ExpressDataApplication } from '@themost/express';
 import { DataCacheStrategy } from '@themost/data';
-import { FraudDetectorService, ObservationStorage, RedisObservationAdapter } from '@themost/fraud-detector';
+import { useNoopDataAdapter } from './NoopDataAdapter';
+import { HttpError } from '@themost/common';
+import { FraudDetectorService, ObservationStorage, RedisObservationAdapter, fraudDetector, fraudObserver } from '@themost/fraud-detector';
 
 declare interface DataCacheStrategyWithFinalize {
     finalize?: () => Promise<void>;
@@ -38,6 +40,7 @@ function createWorker(): Worker {
     dataApp.getConfiguration().setSourceAt('settings/fraudDetector/events', [
         { name: NOT_FOUND, expected: 3 }
     ]);
+    useNoopDataAdapter(dataApp);
     dataApp.useStrategy(ObservationStorage, RedisObservationAdapter);
     dataApp.useService(FraudDetectorService);
 
@@ -45,44 +48,24 @@ function createWorker(): Worker {
     // use X-Forwarded-For as client address e.g. behind a reverse proxy
     app.set('trust proxy', true);
 
+    // set req.context, which gives access to the services of the data application
+    app.use(dataApp.middleware(app));
     // reject requests of blocked clients: the storage shares them between workers
-    app.use(async (req: Request, res: Response, next: NextFunction) => {
-        try {
-            if (req.ip && await dataApp.getService(ObservationStorage).incidents.exists(NOT_FOUND, req.ip)) {
-                return res.status(429).set('Retry-After', String(BLOCK_TTL / 1000)).send('Too Many Requests');
-            }
-            return next();
-        } catch (err) {
-            return next(err);
-        }
-    });
+    app.use(fraudDetector({ event: NOT_FOUND, retryAfter: BLOCK_TTL / 1000 }));
 
     app.get('/', (req, res) => {
         res.send('A sample application which demonstrates the use of Express with FraudDetectorService');
     });
 
-    // handle 404 errors: record each not found response and block clients with much more than expected
-    app.use(async (req: Request, res: Response, next: NextFunction) => {
-        try {
-            const subject = req.ip || 'unknown';
-            const storage = dataApp.getService(ObservationStorage);
-            await storage.add(NOT_FOUND, subject);
-            // check only the client of this request
-            const observation = await storage.getObservation({
-                event: NOT_FOUND,
-                subject: subject,
-                since: new Date(Date.now() - 60000) // the last minute
-            });
-            const spikes = dataApp.getService(FraudDetectorService).detect([observation], NOT_FOUND);
-            if (spikes.length) {
-                // block the client in all workers
-                await storage.incidents.put(NOT_FOUND, subject, BLOCK_TTL);
-                return res.status(429).set('Retry-After', String(BLOCK_TTL / 1000)).send('Too Many Requests');
-            }
-            return res.status(404).send('Not Found');
-        } catch (err) {
-            return next(err);
-        }
+    // every unknown url is a 404 error
+    app.use((req: Request, res: Response, next: NextFunction) => {
+        next(new HttpError(404));
+    });
+    // record 404 errors and block clients with much more than expected in all workers
+    app.use(fraudObserver({ event: NOT_FOUND, when: 404, ttl: BLOCK_TTL }));
+    // send errors e.g. 404 Not Found or 429 Too Many Requests
+    app.use((err: any, req: Request, res: Response, next: NextFunction) => {
+        res.status(err.statusCode || 500).send(err.message);
     });
 
     return { dataApp, server: app.listen() };

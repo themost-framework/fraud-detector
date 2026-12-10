@@ -1,0 +1,34 @@
+import { ExpressDataApplication } from '@themost/express';
+import { DataConfigurationStrategy } from '@themost/data';
+
+/**
+ * A data adapter which does nothing: express data contexts require a default data adapter,
+ * which is closed when a request ends. These tests do not use a database.
+ */
+export class NoopDataAdapter {
+    constructor(public options?: any) {
+    }
+    open(callback: (err?: Error) => void) {
+        return callback();
+    }
+    close(callback: (err?: Error) => void) {
+        return callback();
+    }
+    execute(query: any, values: any, callback: (err?: Error) => void) {
+        return callback(new Error('A database is not available'));
+    }
+}
+
+/**
+ * Configures a default data adapter which does nothing
+ */
+export function useNoopDataAdapter(dataApp: ExpressDataApplication) {
+    (dataApp.getConfiguration().getStrategy(DataConfigurationStrategy as any) as DataConfigurationStrategy).adapterTypes.set('noop', {
+        invariantName: 'noop',
+        name: 'Noop Data Adapter',
+        type: NoopDataAdapter
+    });
+    dataApp.getConfiguration().setSourceAt('adapters', [
+        { name: 'noop', invariantName: 'noop', default: true, options: {} }
+    ]);
+}
