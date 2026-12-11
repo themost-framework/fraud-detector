@@ -207,6 +207,19 @@ describe('FraudDetectorService', () => {
             expect(service.detect(observations, { event: 'not-found', threshold: 0.9 }).length).toBe(2);
         });
 
+        it('should use the threshold and zeroTruncated of a configured event', () => {
+            const service = new FraudDetectorService(app);
+            service.events.set('not-found', { name: 'not-found', expected: 3, threshold: 0.9, zeroTruncated: false });
+            const observations = [
+                { subject: '10.0.1.1', count: 2 },
+                { subject: '10.0.0.66', count: 15 }
+            ];
+            expect(service.detect(observations, 'not-found'))
+                .toEqual(service.detect(observations, { expected: 3, threshold: 0.9, zeroTruncated: false }));
+            // options override the configuration of the event
+            expect(service.detect(observations, { event: 'not-found', threshold: 1e-4 }).map((item) => item.subject)).toEqual(['10.0.0.66']);
+        });
+
         it('should throw error for unknown event', () => {
             const service = new FraudDetectorService(app);
             expect(() => service.detect([{ subject: '10.0.1.1', count: 2 }], 'unknown')).toThrow('The event "unknown" is not configured');

@@ -18,21 +18,11 @@ export declare interface Spike extends Observation {
 /**
  * The configuration of an event which is checked for spikes
  */
-export declare interface FraudDetectorEvent {
+export declare interface DetectEvent {
     /** The name of the event e.g. not-found, failed-sign-in */
     name: string;
     /** The expected number of occurrences per subject in the observed time window (λ) */
     expected: number;
-}
-
-export declare interface DetectOptions {
-    /**
-     * The name of a configured event. The expected number of occurrences is taken from its configuration,
-     * unless `expected` is also given
-     */
-    event?: string;
-    /** The expected number of occurrences per subject in the observed time window (λ). Required without `event` */
-    expected?: number;
     /**
      * An observation is a spike when the probability of its count is lower than or equal to this value.
      * Keep it small because the test runs once per observation. Default: 1e-4
@@ -43,6 +33,17 @@ export declare interface DetectOptions {
      * only subjects with at least one occurrence (e.g. subjects collected from event logs). Default: true
      */
     zeroTruncated?: boolean;
+}
+
+/**
+ * The options of `detect()`: the settings of an event, which are taken from a configured event,
+ * or given directly with `expected`
+ */
+export declare interface DetectEventWithExpect extends Partial<Omit<DetectEvent, 'name'>> {
+    /**
+     * The name of a configured event. Its settings are used, unless they are also given here
+     */
+    event?: string;
 }
 
 /**
@@ -72,7 +73,7 @@ export class FraudDetectorService extends ApplicationService {
     /**
      * The configured events by name
      */
-    public readonly events = new Map<string, FraudDetectorEvent>();
+    public readonly events = new Map<string, DetectEvent>();
 
     /**
      * Emitted synchronously, before `detect()` returns, every time `detect()` finds at least one spike
@@ -81,7 +82,7 @@ export class FraudDetectorService extends ApplicationService {
 
     constructor(app: any) {
         super(app);
-        const events: FraudDetectorEvent[] | undefined = app && app.getConfiguration &&
+        const events: DetectEvent[] | undefined = app && app.getConfiguration &&
             app.getConfiguration().getSourceAt('settings/fraudDetector/events');
         if (events != null) {
             if (!Array.isArray(events)) {
@@ -94,6 +95,9 @@ export class FraudDetectorService extends ApplicationService {
                 if (!(event.expected > 0)) {
                     throw new Error(`The expected number of occurrences of event "${event.name}" must be a positive number`);
                 }
+                if (event.threshold != null && !(event.threshold > 0 && event.threshold < 1)) {
+                    throw new Error(`The threshold of event "${event.name}" must be a number between 0 and 1`);
+                }
                 this.events.set(event.name, { ...event });
             }
         }
@@ -105,17 +109,16 @@ export class FraudDetectorService extends ApplicationService {
      * @param observations The number of occurrences per subject in the observed time window
      * @param options The detection options or the name of a configured event
      */
-    detect(observations: Observation[], options: DetectOptions | string): Spike[] {
-        const detectOptions: DetectOptions = typeof options === 'string' ? { event: options } : options;
-        const { threshold = 1e-4, zeroTruncated = true } = detectOptions;
-        let expected = detectOptions.expected;
-        if (expected == null && detectOptions.event != null) {
-            const event = this.events.get(detectOptions.event);
-            if (event == null) {
-                throw new Error(`The event "${detectOptions.event}" is not configured`);
-            }
-            expected = event.expected;
+    detect(observations: Observation[], options: DetectEventWithExpect | string): Spike[] {
+        const detectOptions: DetectEventWithExpect = typeof options === 'string' ? { event: options } : options;
+        const event = detectOptions.event == null ? undefined : this.events.get(detectOptions.event);
+        if (detectOptions.event != null && event == null && detectOptions.expected == null) {
+            throw new Error(`The event "${detectOptions.event}" is not configured`);
         }
+        // options given to detect() override the settings of the configured event
+        const expected = detectOptions.expected ?? event?.expected;
+        const threshold = detectOptions.threshold ?? event?.threshold ?? 1e-4;
+        const zeroTruncated = detectOptions.zeroTruncated ?? event?.zeroTruncated ?? true;
         if (!(expected! > 0)) {
             throw new Error('The expected number of occurrences must be a positive number');
         }
@@ -135,3 +138,4 @@ export class FraudDetectorService extends ApplicationService {
         return spikes;
     }
 }
+

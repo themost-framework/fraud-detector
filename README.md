@@ -58,12 +58,14 @@ Configure the events you check, with their expected number of occurrences per su
         "fraudDetector": {
             "events": [
                 { "name": "not-found", "expected": 3 },
-                { "name": "failed-sign-in", "expected": 1 }
+                { "name": "failed-sign-in", "expected": 1, "threshold": 1e-6 }
             ]
         }
     }
 }
 ```
+
+An event (`DetectEvent`) has a `name`, an `expected` number of occurrences and, optionally, its own `threshold` and `zeroTruncated` (see [Options](#options)).
 
 Then pass the name of the event to `detect()` instead of `expected`:
 
@@ -108,9 +110,11 @@ Listeners run synchronously, one after the other, before `detect()` returns. An 
 
 ### Options
 
+The options of `detect()` (`DetectEventWithExpect`) are the settings of an event without its name, plus the name of a configured `event`. Options given to `detect()` override the settings of the configured event.
+
 | Option | Default | Description |
 |---|---|---|
-| `event` | | The name of a configured event. `expected` is taken from its configuration, unless `expected` is also given |
+| `event` | | The name of a configured event. `expected`, `threshold` and `zeroTruncated` are taken from its configuration, unless they are also given |
 | `expected` | (required without `event`) | The expected number of events per subject in the time window (λ) |
 | `threshold` | `1e-4` | An observation is a spike when the probability of getting at least its count is lower than or equal to this value |
 | `zeroTruncated` | `true` | Use the zero-truncated Poisson distribution. Keep it enabled when observations contain only subjects with at least one event, which is the case when they are collected from logs. Set it to `false` when observations include subjects with zero events |
@@ -346,6 +350,39 @@ SET fraud-detector:incident:not-found:10.0.0.99 1 PX 600000
 ```
 
 A bucket belongs to a time window when it starts before the end of the window, so occurrences near the edges may be counted or left out within one bucket. A query reads one hash per bucket: with the defaults, a time window of 1 minute reads 60 hashes and a time window of 1 hour reads 3,600, all in one pipeline. Increase `bucketSize` for long time windows e.g. `10000` for windows of an hour. The adapter uses a single redis connection and does not support redis cluster.
+
+## Standalone application
+
+`DetectorStandaloneApplication` runs the fraud detector as a separate service next to a web server like nginx. Each `DetectSample` is the source of an event: the status codes of its errors (`when`), its `expected` number of occurrences, and the response of a blocked client (`status`, `message`, `retryAfter`). `toErrorObserverOptions()` and `toDetectorOptions()` convert a sample to the options of `errorObserver` and `detector`.
+
+```javascript
+const app = DetectorStandaloneApplication.newContainer(); // uses DetectSamples
+app.listen(3000);
+```
+
+| Endpoint | Description |
+|---|---|
+| `/detect` | 204 No Content, or the status of a sample with `Retry-After` when the client is blocked |
+| `/error/:status` | Records a forwarded error e.g. `/error/404` and responds with the same status, or with the status of a sample when the error opens an incident |
+
+The client is the address that the web server sets in `X-Forwarded-For`. The header is trusted only from loopback and private addresses. Forward errors from nginx:
+
+```nginx
+location / {
+    proxy_pass http://backend;
+    proxy_intercept_errors on;
+    # "=" sends the response of the fraud detector e.g. 429 instead of the original error
+    error_page 400 = /__error/400;
+    error_page 401 = /__error/401;
+    error_page 403 = /__error/403;
+    error_page 404 = /__error/404;
+}
+location ~ ^/__error/(\d+)$ {
+    internal;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_pass http://127.0.0.1:3000/error/$1;
+}
+```
 
 ## How it works
 

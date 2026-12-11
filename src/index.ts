@@ -8,3 +8,5 @@ export * from './RedisObservationAdapter';
 export * from './detector';
 export * from './errorObserver';
 export type { Duration } from './duration';
+export * from './DetectorSamples';
+export * from './DetectorStandaloneApplication';

@@ -32,6 +32,7 @@
     "@themost/express": "^1",
     "@themost/query": "^2",
     "@themost/xml": "^2",
+    "express": "^4 || ^5",
     "ioredis": "^5"
   },
   "devDependencies": {
