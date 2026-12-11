@@ -50,14 +50,15 @@ Very small probabilities are limited by floating-point precision (about `1e-15`)
 
 ### Events
 
-Configure the events you check, with their expected number of occurrences per subject in the time window, in `settings/fraudDetector/events` of the application configuration:
+Configure the events you check in `settings/fraudDetector/events` of the application configuration. An event (`DetectEvent`) is the single configuration of `detect()`, [detectors](#detectors) and [error observers](#error-observers):
 
 ```json
 {
     "settings": {
         "fraudDetector": {
             "events": [
-                { "name": "not-found", "expected": 3 },
+                { "name": "not-found", "expected": 3, "when": 404, "ttl": "10m" },
+                { "name": "forbidden", "expected": 1, "when": [401, 403], "ttl": "10m", "status": 403, "message": "Forbidden" },
                 { "name": "failed-sign-in", "expected": 1, "threshold": 1e-6 }
             ]
         }
@@ -65,7 +66,19 @@ Configure the events you check, with their expected number of occurrences per su
 }
 ```
 
-An event (`DetectEvent`) has a `name`, an `expected` number of occurrences and, optionally, its own `threshold` and `zeroTruncated` (see [Options](#options)).
+| Property | Default | Description |
+|---|---|---|
+| `name` | (required) | The name of the event |
+| `expected` | (required) | The expected number of occurrences per subject in the time window (λ) |
+| `threshold` | `1e-4` | See [Options](#options) |
+| `zeroTruncated` | `true` | See [Options](#options) |
+| `when` | (none) | The errors which are occurrences of the event, for error observers: a status code, a list of status codes or, in code, a function `(err, req) => boolean`. The status code of an error is `err.statusCode` or `err.status`. Error observers skip events without `when` |
+| `window` | `60` | The time window of occurrences which are checked for a spike by error observers, a [duration](#durations) e.g. `'1m'` |
+| `ttl` | `60` | How long a subject with a spike is blocked, which is also sent as `Retry-After`, a [duration](#durations) e.g. `'10m'` |
+| `status` | `429` | The status code of a blocked request |
+| `message` | `Too Many Requests` | The message of a blocked request |
+
+The service validates configured events when it starts, and throws an error for an invalid one.
 
 Then pass the name of the event to `detect()` instead of `expected`:
 
@@ -78,7 +91,7 @@ const spikes = service.detect(observations, { event: 'not-found', threshold: 1e-
 `events` is a read-only `Map` of the configured events by name. Use it to read or change events at runtime:
 
 ```javascript
-service.events.get('not-found'); // { name: 'not-found', expected: 3 }
+service.events.get('failed-sign-in'); // { name: 'failed-sign-in', expected: 1, threshold: 1e-6 }
 service.events.set('failed-sign-in', { name: 'failed-sign-in', expected: 2 });
 ```
 
@@ -202,52 +215,45 @@ Call `incidents.put()` after `detect()` and await it, as above. A listener of `d
 
 ### Detectors
 
-`detector()` returns an express request handler which rejects the requests of subjects with an open incident for an event. Use it after the middleware of the data application: the handler gets `ObservationStorage` from the application of the request context (`req.context.application`).
+`detector()` returns an express request handler which rejects the requests of subjects with an open incident for a configured event. The response (`status`, `message`, and `ttl` as `Retry-After`) is taken from the [event](#events). Use it after the middleware of the data application: the handler gets `ObservationStorage` and `FraudDetectorService` from the application of the request context (`req.context.application`).
 
 ```javascript
 import { detector } from '@themost/fraud-detector';
 
 app.use(dataApp.middleware(app));
-// reject clients with an open not found incident
-app.use(detector({ event: 'not-found', retryAfter: '10m' }));
+// reject clients with an open incident of any configured event
+app.use(detector());
+// or of some events
+app.use(detector(['not-found', 'forbidden']));
 // reject users with an open failed sign-in incident
-app.use(detector({
-    event: 'failed-sign-in',
-    subject: (req) => req.context.user && req.context.user.name,
-    status: 403,
-    message: 'Forbidden'
+app.use(detector('failed-sign-in', {
+    subject: (req) => req.context.user && req.context.user.name
 }));
 ```
 
-| Option | Default | Description |
+| Argument | Default | Description |
 |---|---|---|
-| `event` | (required) | The name of the event whose incidents are validated |
-| `subject` | `(req) => req.ip` | Returns the subject of a request. Requests without a subject are not validated |
-| `status` | `429` | The status code of a rejected request |
-| `message` | `Too Many Requests` | The message of a rejected request |
-| `retryAfter` | (none) | The time to send as `Retry-After` header of a rejected request, a [duration](#durations) e.g. `'10m'` |
+| `events` | all configured events | The name of an event or a list of names |
+| `options.subject` | `(req) => req.ip` | Returns the subject of a request. Requests without a subject are not validated |
 
-A rejected request is passed to the error handlers of the application as an `HttpError` of `@themost/common`, so it gets the same response format as other errors. Use one fraud detector per event.
+A rejected request is passed to the error handlers of the application as an `HttpError` of `@themost/common`, so it gets the same response format as other errors. A request for an event that is not configured gets an error.
 
 ### Error observers
 
-`errorObserver()` returns an express error handler which records errors of an event, e.g. 404 errors, and opens an incident for the subject of the request when its observation is a spike. Detectors then reject the following requests of the subject. Use it after the middleware of the data application and before the error handler which sends the response: the handler gets `ObservationStorage` and `FraudDetectorService` from the application of the request context, and the event must be configured in `settings/fraudDetector/events`.
+`errorObserver()` returns an express error handler which records the errors of configured events, e.g. 404 errors, and opens an incident for the subject of the request when its observation is a spike. Detectors then reject the following requests of the subject. The errors (`when`), the time window (`window`) and the response (`status`, `message`, and `ttl` as `Retry-After`) are taken from the [event](#events). Use it after the middleware of the data application and before the error handler which sends the response.
 
 ```javascript
 import { HttpError } from '@themost/common';
 import { detector, errorObserver } from '@themost/fraud-detector';
 
 app.use(dataApp.middleware(app));
-app.use(detector({ event: 'not-found' }));
+app.use(detector());
 // ... routes ...
 app.use((req, res, next) => next(new HttpError(404)));
-// record 404 errors and block clients with a spike for 10 minutes
-app.use(errorObserver({ event: 'not-found', when: 404, ttl: '10m' }));
-// record 401 and 403 errors of signed-in users
-app.use(errorObserver({
-    event: 'forbidden',
-    when: [401, 403],
-    ttl: '10m',
+// record the errors of every configured event with `when`
+app.use(errorObserver());
+// or record the errors of an event for signed-in users
+app.use(errorObserver('forbidden', {
     subject: (req) => req.context.user && req.context.user.name
 }));
 // send errors
@@ -256,30 +262,12 @@ app.use((err, req, res, next) => {
 });
 ```
 
-| Option | Default | Description |
+| Argument | Default | Description |
 |---|---|---|
-| `event` | (required) | The name of the event to observe |
-| `when` | (required) | The errors to observe: a status code, a list of status codes or a function `(err, req) => boolean`. The status code of an error is `err.statusCode` or `err.status` |
-| `ttl` | (required) | The time to live of an opened incident, a [duration](#durations) e.g. `'10m'` |
-| `subject` | `(req) => req.ip` | Returns the subject of a request. Errors of requests without a subject are not observed |
-| `window` | `60` | The time window of occurrences which are checked for a spike, a [duration](#durations) e.g. `'1m'` |
-| `status` | `429` | The status code of the request which opens an incident |
-| `message` | `Too Many Requests` | The message of the request which opens an incident |
+| `events` | all configured events with `when` | The name of an event or a list of names. A named event must have `when` |
+| `options.subject` | `(req) => req.ip` | Returns the subject of a request. Errors of requests without a subject are not observed |
 
-The error of the request which opens an incident is replaced by an `HttpError` with `status` and `message`, and a `Retry-After` header of `ttl` in seconds. Other errors, observed or not, are passed to the next error handler as they are. Use one error observer per event.
-
-To observe many events with one handler, pass a list of the same options to `errorObservers()`:
-
-```javascript
-import { errorObservers } from '@themost/fraud-detector';
-
-app.use(errorObservers([
-    { event: 'not-found', when: 404, ttl: '10m' },
-    { event: 'forbidden', when: [401, 403], ttl: '10m', status: 403, message: 'Forbidden' }
-]));
-```
-
-Every observer, in the given order, checks the original error of the request, so an error may be recorded for more than one event. When more than one observer opens an incident for the same request, the error and the `Retry-After` header of the first one are used.
+Every event, in the given or configured order, checks the original error of the request, so an error may be recorded for more than one event. The error of the first event which opens an incident is replaced by an `HttpError` with its `status` and `message`, and a `Retry-After` header of its `ttl` in seconds. Other errors are passed to the next error handler as they are.
 
 Without `until`, the time window includes all occurrences since `since`, even those recorded in the current millisecond.
 
@@ -287,7 +275,7 @@ Without `until`, the time window includes all occurrences since `since`, even th
 
 ### Durations
 
-The time options of detectors and error observers (`retryAfter`, `ttl` and `window`) take a number of seconds, e.g. `600`, or a string with a unit of the [ms](https://github.com/vercel/ms) package, e.g. `'90s'`, `'10m'`, `'2h'` or `'1d'`. A string without a unit, e.g. `'600'`, throws an error: `ms` reads it as milliseconds, while a number means seconds.
+The time properties of events (`ttl` and `window`) take a number of seconds, e.g. `600`, or a string with a unit of the [ms](https://github.com/vercel/ms) package, e.g. `'90s'`, `'10m'`, `'2h'` or `'1d'`. A string without a unit, e.g. `'600'`, throws an error: `ms` reads it as milliseconds, while a number means seconds.
 
 ### Redis
 
@@ -353,17 +341,17 @@ A bucket belongs to a time window when it starts before the end of the window, s
 
 ## Standalone application
 
-`DetectorStandaloneApplication` runs the fraud detector as a separate service next to a web server like nginx. Each `DetectSample` is the source of an event: the status codes of its errors (`when`), its `expected` number of occurrences, and the response of a blocked client (`status`, `message`, `retryAfter`). `toErrorObserverOptions()` and `toDetectorOptions()` convert a sample to the options of `errorObserver` and `detector`.
+`DetectorStandaloneApplication` runs the fraud detector as a separate service next to a web server like nginx. It uses the configured [events](#events) with `detector()` and `errorObserver()`. When no events are configured, it uses `DetectSamples`: `not_found` (404), `forbidden` (401, 403) and `bad_request` (400).
 
 ```javascript
-const app = DetectorStandaloneApplication.newContainer(); // uses DetectSamples
+const app = DetectorStandaloneApplication.newContainer('./config/app.json');
 app.listen(3000);
 ```
 
 | Endpoint | Description |
 |---|---|
-| `/detect` | 204 No Content, or the status of a sample with `Retry-After` when the client is blocked |
-| `/error/:status` | Records a forwarded error e.g. `/error/404` and responds with the same status, or with the status of a sample when the error opens an incident |
+| `/detect` | 204 No Content, or the status of an event with `Retry-After` when the client is blocked |
+| `/error/:status` | Records a forwarded error e.g. `/error/404` and responds with the same status, or with the status of an event when the error opens an incident |
 
 The client is the address that the web server sets in `X-Forwarded-For`. The header is trusted only from loopback and private addresses. Forward errors from nginx:
 

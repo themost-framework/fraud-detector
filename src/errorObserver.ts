@@ -1,38 +1,16 @@
 import type { ErrorRequestHandler, NextFunction, Request, Response } from 'express';
 // declares req.context
 import type {} from '@themost/express';
-import { HttpError } from '@themost/common';
+import { Args, HttpError } from '@themost/common';
 import { ObservationStorage } from './ObservationStorage';
-import { FraudDetectorService } from './FraudDetectorService';
-import { Duration, toSeconds } from './duration';
+import { DetectEvent, FraudDetectorService } from './FraudDetectorService';
 
 export declare interface ErrorObserverOptions {
-    /** The name of the event to observe e.g. "not-found". The event must be configured in FraudDetectorService. */
-    event: string;
-    /**
-     * The errors to observe: a status code e.g. 404, a list of status codes or a function which tests an error.
-     * The status code of an error is `err.statusCode` or `err.status`.
-     */
-    when: number | number[] | ((err: any, req: Request) => boolean);
-    /**
-     * The time to live of an open incident: a number of seconds e.g. 600, or a string with a unit e.g. "10m".
-     * Requests of its subject are rejected for this time.
-     */
-    ttl: Duration;
     /**
      * Returns the subject of a request e.g. a user name. Errors of requests without a subject are not observed.
      * Default: the remote address of the request (`req.ip`)
      */
     subject?: (req: Request) => string | undefined;
-    /**
-     * The time window of observations which are checked for spikes: a number of seconds e.g. 60,
-     * or a string with a unit e.g. "1m". Default: 60 (the last minute)
-     */
-    window?: Duration;
-    /** The status code of the request which opens an incident. Default: 429 (Too Many Requests) */
-    status?: number;
-    /** The message of the request which opens an incident. Default: "Too Many Requests" */
-    message?: string;
 }
 
 function getStatusCode(err: any): number | undefined {
@@ -42,140 +20,97 @@ function getStatusCode(err: any): number | undefined {
     return err.statusCode || err.status;
 }
 
-declare interface ObserveResult {
-    /** The error to pass to the next error handler: the same error, or an `HttpError` when the request opens an incident */
-    error: any;
-    /** The number of seconds of the `Retry-After` header, when the request opens an incident */
-    retryAfter?: number;
-}
-
 /**
- * Observes an error of a request
+ * Returns true when an error is an occurrence of an event
  */
-declare type ObserveFunction = (err: any, req: Request) => Promise<ObserveResult>;
-
-function createObserve(options: ErrorObserverOptions): ObserveFunction {
-    if (options == null || typeof options.event !== 'string' || options.event.length === 0) {
-        throw new Error('The event of an error observer must be a non-empty string');
-    }
-    const ttl = toSeconds(options.ttl, 'ttl of an error observer');
-    const window = toSeconds(options.window == null ? 60 : options.window, 'window of an error observer');
-    const { when } = options;
-    let matches: (err: any, req: Request) => boolean;
+function matches(event: DetectEvent, err: any, req: Request): boolean {
+    const { when } = event;
     if (typeof when === 'number') {
-        matches = (err) => getStatusCode(err) === when;
-    } else if (Array.isArray(when)) {
-        matches = (err) => when.indexOf(getStatusCode(err) as number) >= 0;
-    } else if (typeof when === 'function') {
-        matches = when;
-    } else {
-        throw new Error('The errors of an error observer must be a status code, a list of status codes or a function');
+        return getStatusCode(err) === when;
     }
-    const {
-        event,
-        subject = (req: Request) => req.ip,
-        status = 429,
-        message = 'Too Many Requests'
-    } = options;
-    return async (err: any, req: Request) => {
-        if (!matches(err, req)) {
-            return { error: err };
-        }
-        const application = req.context && req.context.application;
-        if (application == null) {
-            return { error: new Error('The request context is not available. Use the middleware of the data application before error observers.') };
-        }
-        const value = subject(req);
-        if (value == null || value.length === 0) {
-            return { error: err };
-        }
-        const observationStore = application.getService(ObservationStorage);
-        if (observationStore == null) {
-            return { error: new Error('The observation storage is not available. Register a strategy for ObservationStorage.') };
-        }
-        const service = application.getService(FraudDetectorService);
-        if (service == null) {
-            return { error: new Error('The fraud detector service is not available. Register FraudDetectorService.') };
-        }
-        await observationStore.add(event, value);
-        // check only the subject of this request
-        const observation = await observationStore.getObservation({
-            event,
-            subject: value,
-            since: new Date(Date.now() - window * 1000)
-        });
-        const spikes = service.detect([observation], event);
-        if (spikes.length > 0) {
-            // open an incident, which is shared by every application of the same storage
-            await observationStore.incidents.put(event, value, ttl * 1000);
-            return { error: new HttpError(status, message), retryAfter: Math.ceil(ttl) };
-        }
-        return { error: err };
-    };
+    if (Array.isArray(when)) {
+        return when.indexOf(getStatusCode(err) as number) >= 0;
+    }
+    if (typeof when === 'function') {
+        return when(err, req);
+    }
+    return false;
 }
 
 /**
- * Returns an error handler which observes errors of an event e.g. 404 errors, detects spikes of the subject of the request
+ * Returns an error handler which observes errors e.g. 404 errors, detects spikes of the subject of the request
  * and opens an incident for the subject when there is a spike.
+ * The errors of an event (`when`), its time window (`window`) and the response of the request which opens an incident
+ * (`status`, `message`, and `ttl` as `Retry-After`) are taken from the configured event of `FraudDetectorService`.
  *
- * The handler gets `ObservationStorage` and `FraudDetectorService` from the application of the request context
- * (`req.context.application`), so it must be used after the middleware of the data application e.g.
+ * The handler gets the services from the application of the request context (`req.context.application`),
+ * so it must be used after the middleware of the data application e.g.
  * ```javascript
  * app.use(dataApp.middleware(app));
- * app.use(detector({ event: 'not-found', retryAfter: 600 }));
+ * app.use(detector());
  * // ... routes ...
  * app.use((req, res, next) => next(new HttpError(404)));
- * app.use(errorObserver({ event: 'not-found', when: 404, ttl: '10m' }));
+ * app.use(errorObserver()); // all configured events with `when`
  * ```
- * The error of the request which opens an incident is replaced by an `HttpError` (429 by default) with a `Retry-After` header.
+ * Every event, in the given or configured order, checks the original error, so an error may be recorded for more than one event.
+ * The error of the first event which opens an incident is replaced by an `HttpError` (429 by default) with a `Retry-After` header.
  * Other errors are passed to the next error handler as they are.
+ * @param events The name of an event, a list of names, or nothing for all configured events with `when`
+ * @param options The options of the error observer
  */
-export function errorObserver(options: ErrorObserverOptions): ErrorRequestHandler {
-    const observe = createObserve(options);
+export function errorObserver(events?: string | string[], options: ErrorObserverOptions = {}): ErrorRequestHandler {
+    const names = typeof events === 'string' ? [events] : events;
+    const { subject = (req: Request) => req.ip } = options;
     return async (err: any, req: Request, res: Response, next: NextFunction) => {
         try {
-            const result = await observe(err, req);
-            if (result.retryAfter != null) {
-                res.set('Retry-After', String(result.retryAfter));
-            }
-            return next(result.error);
-        } catch (error) {
-            return next(error);
-        }
-    };
-}
-
-/**
- * Returns an error handler which observes errors of many events with one handler e.g.
- * ```javascript
- * app.use(errorObservers([
- *     { event: 'not-found', when: 404, ttl: '10m' },
- *     { event: 'forbidden', when: [401, 403], ttl: '10m' }
- * ]));
- * ```
- * Every observer, in the given order, checks the original error of the request, so an error may be recorded for more than one event.
- * The error of the first observer which opens an incident is passed to the next error handler.
- * Other errors are passed to the next error handler as they are.
- */
-export function errorObservers(options: ErrorObserverOptions[]): ErrorRequestHandler {
-    if (!Array.isArray(options) || options.length === 0) {
-        throw new Error('The options of error observers must be a non-empty array');
-    }
-    const observers = options.map((item) => createObserve(item));
-    return async (err: any, req: Request, res: Response, next: NextFunction) => {
-        try {
-            let result: ObserveResult = { error: err };
-            for (const observe of observers) {
-                const value = await observe(err, req);
-                // keep the result of the first observer which replaces the original error
-                if (result.error === err) {
-                    result = value;
+            const application = req.context && req.context.application;
+            Args.check(application != null, 'The request context is not available. Use the middleware of the data application before error observers.');
+            const observationStore = application.getService(ObservationStorage);
+            Args.check(observationStore != null, 'The observation storage is not available. Register a strategy for ObservationStorage.');
+            const service = application.getService(FraudDetectorService);
+            Args.check(service != null, 'The fraud detector service is not available. Register FraudDetectorService.');
+            const observed: DetectEvent[] = [];
+            for (const name of names || service.events.keys()) {
+                const event = service.events.get(name);
+                if (event == null) {
+                    return next(new Error(`The event "${name}" is not configured`));
+                }
+                if (event.when == null && names != null) {
+                    return next(new Error(`The event "${name}" does not define the errors to observe (when)`));
+                }
+                if (matches(event, err, req)) {
+                    observed.push(event);
                 }
             }
-            if (result.retryAfter != null) {
-                res.set('Retry-After', String(result.retryAfter));
+            if (observed.length === 0) {
+                return next(err);
             }
-            return next(result.error);
+            const value = subject(req);
+            if (value == null || value.length === 0) {
+                return next(err);
+            }
+            let error = err;
+            for (const event of observed) {
+                await observationStore.add(event.name, value);
+                // check only the subject of this request
+                const observation = await observationStore.getObservation({
+                    event: event.name,
+                    subject: value,
+                    since: new Date(Date.now() - service.windowOf(event) * 1000)
+                });
+                const spikes = service.detect([observation], event.name);
+                if (spikes.length > 0) {
+                    const ttl = service.ttlOf(event);
+                    // open an incident, which is shared by every application of the same storage
+                    await observationStore.incidents.put(event.name, value, ttl * 1000);
+                    // keep the error of the first event which opens an incident
+                    if (error === err) {
+                        error = new HttpError(event.status || 429, event.message || 'Too Many Requests');
+                        res.set('Retry-After', String(Math.ceil(ttl)));
+                    }
+                }
+            }
+            return next(error);
         } catch (error) {
             return next(error);
         }

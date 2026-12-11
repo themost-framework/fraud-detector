@@ -36,9 +36,10 @@ declare interface Worker {
 function createWorker(): Worker {
     // the application which holds fraud detector services
     const dataApp = new ExpressDataApplication();
-    // a client gets an average of 3 not found responses per minute
+    // a client gets an average of 3 not found responses per minute,
+    // and a client with much more is blocked
     dataApp.getConfiguration().setSourceAt('settings/fraudDetector/events', [
-        { name: NOT_FOUND, expected: 3 }
+        { name: NOT_FOUND, expected: 3, when: 404, ttl: BLOCK_TTL }
     ]);
     useNoopDataAdapter(dataApp);
     dataApp.useStrategy(ObservationStorage, RedisObservationAdapter);
@@ -51,7 +52,7 @@ function createWorker(): Worker {
     // set req.context, which gives access to the services of the data application
     app.use(dataApp.middleware(app));
     // reject requests of blocked clients: the storage shares them between workers
-    app.use(detector({ event: NOT_FOUND, retryAfter: BLOCK_TTL }));
+    app.use(detector());
 
     app.get('/', (req, res) => {
         res.send('A sample application which demonstrates the use of Express with FraudDetectorService');
@@ -62,7 +63,7 @@ function createWorker(): Worker {
         next(new HttpError(404));
     });
     // record 404 errors and block clients with much more than expected in all workers
-    app.use(errorObserver({ event: NOT_FOUND, when: 404, ttl: BLOCK_TTL }));
+    app.use(errorObserver());
     // send errors e.g. 404 Not Found or 429 Too Many Requests
     app.use((err: any, req: Request, res: Response, next: NextFunction) => {
         res.status(err.statusCode || 500).send(err.message);

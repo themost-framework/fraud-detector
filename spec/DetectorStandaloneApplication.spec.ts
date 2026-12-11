@@ -7,9 +7,7 @@ import {
     FraudDetectorService,
     MemoryObservationAdapter,
     ObservationStorage,
-    RedisObservationAdapter,
-    toDetectorOptions,
-    toErrorObserverOptions
+    RedisObservationAdapter
 } from '@themost/fraud-detector';
 import { useNoopDataAdapter } from './NoopDataAdapter';
 
@@ -44,9 +42,9 @@ describe('DetectorStandaloneApplication', () => {
 
     afterEach(async () => {
         await observationStore.prune(new Date(Date.now() + 60000));
-        for (const sample of DetectSamples) {
+        for (const event of DetectSamples) {
             for (const subject of subjects) {
-                await observationStore.incidents.close(sample.event, subject);
+                await observationStore.incidents.close(event.name, subject);
             }
         }
     });
@@ -59,22 +57,9 @@ describe('DetectorStandaloneApplication', () => {
         }
     });
 
-    it('should convert a sample to error observer and detector options', () => {
-        const sample = { event: 'forbidden', when: [401, 403], status: 429, message: 'Too many forbidden requests', retryAfter: '2m' };
-        expect(toErrorObserverOptions(sample)).toEqual({
-            event: 'forbidden', when: [401, 403], ttl: '2m', window: undefined, status: 429, message: 'Too many forbidden requests'
-        });
-        expect(toDetectorOptions(sample)).toEqual({
-            event: 'forbidden', retryAfter: '2m', status: 429, message: 'Too many forbidden requests'
-        });
-        expect(toErrorObserverOptions({ event: 'not_found', when: 404 }).ttl).toBe(60);
-    });
-
-    it('should configure the events of the samples', () => {
+    it('should use the sample events when events are not configured', () => {
         const service = application.getService(FraudDetectorService);
-        for (const sample of DetectSamples) {
-            expect(service.events.get(sample.event)).toEqual({ name: sample.event, expected: sample.expected });
-        }
+        expect(Array.from(service.events.values())).toEqual(DetectSamples);
     });
 
     it('should pass clients which are not blocked', async () => {

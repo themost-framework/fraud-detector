@@ -3,7 +3,7 @@ import { Server } from 'http';
 import request from 'superagent';
 import { ExpressDataApplication } from '@themost/express';
 import { DataCacheStrategy } from '@themost/data';
-import { detector, MemoryObservationAdapter, ObservationStorage } from '@themost/fraud-detector';
+import { DetectEvent, detector, FraudDetectorService, MemoryObservationAdapter, ObservationStorage } from '@themost/fraud-detector';
 import { useNoopDataAdapter } from './NoopDataAdapter';
 
 declare interface DataCacheStrategyWithFinalize {
@@ -14,6 +14,7 @@ describe('detector', () => {
 
     let dataApp: ExpressDataApplication;
     let observationStore: ObservationStorage;
+    let service: FraudDetectorService;
     let server: Server | undefined;
 
     /**
@@ -47,7 +48,24 @@ describe('detector', () => {
         dataApp = new ExpressDataApplication();
         useNoopDataAdapter(dataApp);
         dataApp.useStrategy(ObservationStorage, MemoryObservationAdapter);
+        dataApp.useService(FraudDetectorService);
         observationStore = dataApp.getService(ObservationStorage);
+        service = dataApp.getService(FraudDetectorService);
+    });
+
+    /**
+     * Replaces the configured events
+     */
+    function configure(...events: DetectEvent[]) {
+        service.events.clear();
+        events.forEach((event) => service.events.set(event.name, event));
+    }
+
+    beforeEach(() => {
+        configure(
+            { name: 'not-found', expected: 3 },
+            { name: 'failed-sign-in', expected: 1, status: 403, message: 'Forbidden', ttl: 30 }
+        );
     });
 
     afterEach(async () => {
@@ -71,7 +89,7 @@ describe('detector', () => {
     });
 
     it('should pass requests without incidents', async () => {
-        const target = serve(dataApp.middleware(), detector({ event: 'not-found' }));
+        const target = serve(dataApp.middleware(), detector());
         const res = await get(target, '10.0.1.1');
         expect(res.status).toBe(200);
         expect(res.text).toBe('Hello');
@@ -79,38 +97,34 @@ describe('detector', () => {
 
     it('should reject requests of subjects with open incidents', async () => {
         await observationStore.incidents.put('not-found', '10.0.0.99', 60000);
-        const target = serve(dataApp.middleware(), detector({ event: 'not-found', retryAfter: 60 }));
+        const target = serve(dataApp.middleware(), detector('not-found'));
         const res = await get(target, '10.0.0.99');
         expect(res.status).toBe(429);
         expect(res.text).toBe('Too Many Requests');
+        // the default ttl of an event is 60 seconds
         expect(res.headers['retry-after']).toBe('60');
         // other subjects are not rejected
         expect((await get(target, '10.0.1.1')).status).toBe(200);
     });
 
-    it('should validate incidents of its event only', async () => {
+    it('should validate incidents of its events only', async () => {
         await observationStore.incidents.put('failed-sign-in', '10.0.0.99', 60000);
-        const target = serve(dataApp.middleware(), detector({ event: 'not-found' }));
+        const target = serve(dataApp.middleware(), detector(['not-found']));
         expect((await get(target, '10.0.0.99')).status).toBe(200);
     });
 
-    it('should use one detector per event', async () => {
+    it('should use the response of the configured event', async () => {
         await observationStore.incidents.put('failed-sign-in', '10.0.0.99', 60000);
-        const target = serve(
-            dataApp.middleware(),
-            detector({ event: 'not-found' }),
-            detector({ event: 'failed-sign-in', status: 403, message: 'Forbidden' })
-        );
+        const target = serve(dataApp.middleware(), detector());
         const res = await get(target, '10.0.0.99');
         expect(res.status).toBe(403);
         expect(res.text).toBe('Forbidden');
-        // without retryAfter there is no Retry-After header
-        expect(res.headers['retry-after']).toBeUndefined();
+        expect(res.headers['retry-after']).toBe('30');
     });
 
     it('should pass requests after an incident is closed', async () => {
         await observationStore.incidents.put('not-found', '10.0.0.99', 60000);
-        const target = serve(dataApp.middleware(), detector({ event: 'not-found' }));
+        const target = serve(dataApp.middleware(), detector('not-found'));
         expect((await get(target, '10.0.0.99')).status).toBe(429);
         await observationStore.incidents.close('not-found', '10.0.0.99');
         expect((await get(target, '10.0.0.99')).status).toBe(200);
@@ -118,37 +132,35 @@ describe('detector', () => {
 
     it('should use subject of request', async () => {
         await observationStore.incidents.put('failed-sign-in', 'alice', 60000);
-        const target = serve(dataApp.middleware(), detector({
-            event: 'failed-sign-in',
+        const target = serve(dataApp.middleware(), detector('failed-sign-in', {
             subject: (req) => req.get('X-User')
         }));
-        expect((await get(target, '10.0.1.1', 'alice')).status).toBe(429);
+        expect((await get(target, '10.0.1.1', 'alice')).status).toBe(403);
         expect((await get(target, '10.0.1.1', 'bob')).status).toBe(200);
         // requests without a subject are not validated
         expect((await get(target, '10.0.1.1')).status).toBe(200);
     });
 
     it('should throw error without request context', async () => {
-        const target = serve(detector({ event: 'not-found' }));
+        const target = serve(detector());
         const res = await get(target, '10.0.1.1');
         expect(res.status).toBe(500);
         expect(res.text).toMatch(/request context is not available/);
     });
 
-    it('should use retryAfter with a unit', async () => {
+    it('should throw error for an event which is not configured', async () => {
+        const target = serve(dataApp.middleware(), detector('unknown'));
+        const res = await get(target, '10.0.1.1');
+        expect(res.status).toBe(500);
+        expect(res.text).toBe('The event "unknown" is not configured');
+    });
+
+    it('should use ttl with a unit', async () => {
+        configure({ name: 'not-found', expected: 3, ttl: '10m' });
         await observationStore.incidents.put('not-found', '10.0.0.99', 60000);
-        const target = serve(dataApp.middleware(), detector({ event: 'not-found', retryAfter: '10m' }));
+        const target = serve(dataApp.middleware(), detector());
         const res = await get(target, '10.0.0.99');
         expect(res.status).toBe(429);
         expect(res.headers['retry-after']).toBe('600');
-    });
-
-    it('should validate options', () => {
-        expect(() => detector({ event: '' })).toThrow();
-        expect(() => detector(undefined as any)).toThrow();
-        expect(() => detector({ event: 'not-found', retryAfter: 0 })).toThrow();
-        expect(() => detector({ event: 'not-found', retryAfter: 'soon' })).toThrow();
-        // a string without a unit is ambiguous: ms reads it as milliseconds
-        expect(() => detector({ event: 'not-found', retryAfter: '600' })).toThrow();
     });
 });

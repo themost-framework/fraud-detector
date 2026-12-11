@@ -181,7 +181,13 @@ describe('FraudDetectorService', () => {
                 { name: 'not-found', expected: 3 },
                 [{ name: '', expected: 3 }],
                 [{ name: 'not-found', expected: 0 }],
-                [{ name: 'not-found' }]
+                [{ name: 'not-found' }],
+                [{ name: 'not-found', expected: 3, threshold: 2 }],
+                [{ name: 'not-found', expected: 3, when: '404' }],
+                [{ name: 'not-found', expected: 3, ttl: 0 }],
+                // a string without a unit is ambiguous: ms reads it as milliseconds
+                [{ name: 'not-found', expected: 3, ttl: '600' }],
+                [{ name: 'not-found', expected: 3, window: 'soon' }]
             ]) {
                 const configuredApp = new ExpressDataApplication();
                 configuredApp.getConfiguration().setSourceAt('settings/fraudDetector/events', events);
