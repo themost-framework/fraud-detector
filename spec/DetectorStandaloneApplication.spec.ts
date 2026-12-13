@@ -9,7 +9,6 @@ import {
     ObservationStorage,
     RedisObservationAdapter
 } from '@themost/fraud-detector';
-import { useNoopDataAdapter } from './NoopDataAdapter';
 
 declare interface DataCacheStrategyWithFinalize {
     finalize?: () => Promise<void>;
@@ -34,7 +33,6 @@ describe('DetectorStandaloneApplication', () => {
         application = new DetectorStandaloneApplication();
         // the default storage is redis: close its connection and use memory storage
         await (application.getService(ObservationStorage) as RedisObservationAdapter).finalize();
-        useNoopDataAdapter(application);
         application.useStrategy(ObservationStorage, MemoryObservationAdapter);
         observationStore = application.getService(ObservationStorage);
         server = DetectorStandaloneApplication.newContainer(application).listen();

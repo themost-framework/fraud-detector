@@ -20,5 +20,16 @@ export default [
         },
         external: [...Object.keys(pkg.dependencies), ...Object.keys(pkg.peerDependencies), /^@themost\//, /^node:/],
         plugins: [typescript()]
+    },
+    {
+        input: 'src/standalone.ts',
+        output: {
+            dir: 'dist',
+            format: 'cjs',
+            sourcemap: true,
+            banner: '#!/usr/bin/env node'
+        },
+        external: [...Object.keys(pkg.dependencies), ...Object.keys(pkg.peerDependencies), /^@themost\//, /^node:/],
+        plugins: [typescript()]
     }
 ];

@@ -341,36 +341,165 @@ A bucket belongs to a time window when it starts before the end of the window, s
 
 ## Standalone application
 
-`DetectorStandaloneApplication` runs the fraud detector as a separate service next to a web server like nginx. It uses the configured [events](#events) with `detector()` and `errorObserver()`. When no events are configured, it uses `DetectSamples`: `not_found` (404), `forbidden` (401, 403) and `bad_request` (400).
+`DetectorStandaloneApplication` runs the fraud detector as a separate service next to a web server like [nginx](#nginx) or [Apache](#apache). The web server asks the service whether a client is blocked before it serves a request, and forwards the errors of the backend to the service. The backend itself does not change.
+
+By default the application uses `RedisObservationAdapter`, so all instances of the service, and every application that uses the same redis, share observations and incidents. It also registers `FraudDetectorService`.
+
+### Configuration
+
+Put the configuration in `app.json`, or `app.<NODE_ENV>.json` e.g. `app.production.json`, in a configuration directory e.g. `config/`:
+
+```json
+{
+    "settings": {
+        "fraudDetector": {
+            "redis": {
+                "host": "127.0.0.1",
+                "port": 6379,
+                "keyPrefix": "fraud-detector:"
+            },
+            "events": [
+                { "name": "not_found", "expected": 3, "when": 404, "ttl": "10m", "status": 403, "message": "Too many requests to missing resources" },
+                { "name": "bad_request", "expected": 1, "when": 400, "ttl": "10m", "status": 403, "message": "Too many invalid requests" }
+            ]
+        }
+    }
+}
+```
+
+See [Events](#events) for the properties of an event and [Redis](#redis) for the options of redis. The events use `status: 403` for [nginx](#nginx). When `settings/fraudDetector/events` is empty or missing, the service uses `DetectSamples`:
+
+| Event | Errors | Expected | Blocks for | Message |
+|---|---|---|---|---|
+| `not_found` | 404 | 3 | 1 minute | Too many requests to missing resources |
+| `forbidden` | 401, 403 | 1 | 2 minutes | Too many forbidden requests |
+| `bad_request` | 400 | 1 | 2 minutes | Too many invalid requests |
+
+### Starting the service
 
 ```javascript
-const app = DetectorStandaloneApplication.newContainer('./config/app.json');
-app.listen(3000);
+// server.js
+const path = require('path');
+const { DetectorStandaloneApplication } = require('@themost/fraud-detector');
+
+const app = DetectorStandaloneApplication.newContainer(path.resolve(__dirname, 'config'));
+app.listen(process.env.PORT || 3000, '127.0.0.1');
 ```
+
+`newContainer(source, events)` returns an express application:
+
+| Argument | Default | Description |
+|---|---|---|
+| `source` | (none) | The configuration directory, or an instance of `DetectorStandaloneApplication` e.g. to register another `ObservationStorage` |
+| `events` | `DetectSamples` | The events to use when no events are configured |
+
+```javascript
+// use the events of code instead of the samples
+const app = DetectorStandaloneApplication.newContainer(path.resolve(__dirname, 'config'), [
+    { name: 'not_found', expected: 5, when: 404, ttl: '5m' }
+]);
+```
+
+### Endpoints
 
 | Endpoint | Description |
 |---|---|
-| `/detect` | 204 No Content, or the status of an event with `Retry-After` when the client is blocked |
-| `/error/:status` | Records a forwarded error e.g. `/error/404` and responds with the same status, or with the status of an event when the error opens an incident |
+| `/detect` | 204 No Content when the client is not blocked. Otherwise the `status` (default 429) and `message` of the event, with a `Retry-After` header of its `ttl` in seconds |
+| `/error/:status` | Records an error of the backend e.g. `/error/404`, and responds with the same status. When the error is a spike, it opens an incident and responds with the `status` and `message` of the event and a `Retry-After` header. A path that is not an error status (400-599) gets 400 |
+| `GET /.well-known/version` | The version of the service |
 
-The client is the address that the web server sets in `X-Forwarded-For`. The header is trusted only from loopback and private addresses. Forward errors from nginx:
+The client is the address in `X-Forwarded-For`, which the web server sets. The header is trusted only from loopback and private addresses: listen on a local or private address, and do not expose the service to clients.
+
+### nginx
+
+Check clients with the `auth_request` module, and forward the errors of the backend with `error_page`:
 
 ```nginx
 location / {
+    # ask the fraud detector before serving a request
+    auth_request /__detect;
+    auth_request_set $retry_after $upstream_http_retry_after;
+    add_header Retry-After $retry_after always;
+
     proxy_pass http://backend;
+    # forward the errors of the backend to the fraud detector
     proxy_intercept_errors on;
     # "=" sends the response of the fraud detector e.g. 429 instead of the original error
     error_page 400 = /__error/400;
-    error_page 401 = /__error/401;
-    error_page 403 = /__error/403;
     error_page 404 = /__error/404;
 }
+
+location = /__detect {
+    internal;
+    proxy_pass http://127.0.0.1:3000/detect;
+    proxy_pass_request_body off;
+    proxy_set_header Content-Length "";
+    proxy_set_header X-Forwarded-For $remote_addr;
+}
+
 location ~ ^/__error/(\d+)$ {
     internal;
     proxy_set_header X-Forwarded-For $remote_addr;
     proxy_pass http://127.0.0.1:3000/error/$1;
 }
 ```
+
+`auth_request` allows a request when `/detect` responds with 2xx, and denies it with the same status when `/detect` responds with 401 or 403. nginx answers 500 for any other status, including the default 429. When you use `auth_request`, set the `status` of the events to 403. A denied request goes through `error_page 403` of the same location too, so do not forward 403 errors with `error_page` there: the blocked requests would be counted as forbidden errors and keep the client blocked.
+
+### Apache
+
+Apache has no module like `auth_request` of nginx. Check clients with a `RewriteMap` program of `mod_rewrite`, which asks the fraud detector, and forward the errors of the backend with `ErrorDocument` and `ProxyErrorOverride` of `mod_proxy`. Save the program as e.g. `/etc/apache2/fraud-detector-map.js`:
+
+```javascript
+// A RewriteMap program of Apache: reads a client address per line and writes
+// "ok" or "<status> <retry-after>" e.g. "429 300", one line per request
+const http = require('http');
+const readline = require('readline');
+const url = process.env.FRAUD_DETECTOR_URL || 'http://127.0.0.1:3000/detect';
+const agent = new http.Agent({ keepAlive: true });
+function detect(address) {
+    return new Promise((resolve) => {
+        const req = http.get(url, { agent, timeout: 1000, headers: { 'X-Forwarded-For': address } }, (res) => {
+            res.resume();
+            resolve(res.statusCode === 204 ? 'ok' : `${res.statusCode} ${res.headers['retry-after'] || 0}`);
+        });
+        // let requests pass when the fraud detector is not available
+        req.on('timeout', () => req.destroy());
+        req.on('error', () => resolve('ok'));
+    });
+}
+let queue = Promise.resolve();
+readline.createInterface({ input: process.stdin }).on('line', (line) => {
+    queue = queue.then(() => detect(line.trim())).then((result) => process.stdout.write(result + '\n'));
+});
+```
+
+Then use it in the virtual host of the backend (`mod_rewrite`, `mod_headers`, `mod_proxy` and `mod_proxy_http`):
+
+```apache
+RewriteEngine On
+RewriteMap fraud "prg:/usr/bin/node /etc/apache2/fraud-detector-map.js"
+# ask the fraud detector before serving a request, except forwarded errors
+RewriteCond %{REQUEST_URI} !^/__error/
+RewriteCond ${fraud:%{REMOTE_ADDR}} ^(\d+)\s(\d+)$
+RewriteRule ^ - [E=FRAUD_RETRY_AFTER:%2,R=429,L]
+Header always set Retry-After "%{FRAUD_RETRY_AFTER}e" env=FRAUD_RETRY_AFTER
+
+# forward the errors of the backend to the fraud detector
+ProxyPass /__error/ http://127.0.0.1:3000/error/
+ProxyPass / http://backend/
+ProxyErrorOverride On
+ErrorDocument 400 /__error/400
+ErrorDocument 404 /__error/404
+<Location "/__error/">
+    # send the response of the fraud detector e.g. 429, and do not forward its errors again
+    ProxyErrorOverride Off
+</Location>
+```
+
+- A blocked client gets 429 with `Retry-After`. `R=` of `RewriteRule` takes a fixed status code, so use 429 whatever the `status` of the event is.
+- Without `ProxyErrorOverride Off` in `/__error/`, the error which the fraud detector sends back, e.g. 404, is forwarded again, up to the limit of internal redirects, and one error is recorded many times.
+- Apache runs one instance of a `RewriteMap` program and sends it one lookup at a time, so every request waits for the lookups of the requests before it. The program keeps the connection to the fraud detector alive and lets requests pass when the fraud detector does not answer within a second. Prefer nginx for busy sites.
 
 ## How it works
 

@@ -1,0 +1,36 @@
+{
+    "settings": {
+        "fraudDetector": {
+            "redis": {
+                "host": "fraud-store",
+                "port": 6379
+            },
+            "events": [
+                {
+                    "name": "not_found",
+                    "expected": 3,
+                    "when": 404,
+                    "status": 429,
+                    "message": "Too many requests to missing resources",
+                    "ttl": "3m"
+                },
+                {
+                    "name": "forbidden",
+                    "expected": 1,
+                    "when": [401, 403],
+                    "status": 429,
+                    "message": "Too many forbidden requests",
+                    "ttl": "3m"
+                },
+                {
+                    "name": "bad_request",
+                    "expected": 1,
+                    "when": 400,
+                    "status": 429,
+                    "message": "Too many invalid requests",
+                    "ttl": "3m"
+                }
+            ]
+        }
+    }
+}

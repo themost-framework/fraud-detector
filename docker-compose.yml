@@ -1,0 +1,29 @@
+services:
+  fraud-detector:
+    build: .
+    image: themost/fraud-detector
+    restart: unless-stopped
+    environment:
+      HOST: ${HOST:-0.0.0.0}
+      PORT: ${PORT:-3000}
+      CONFIG_PATH: /app/config
+    # the image contains docker/config/app.json; mount a directory to override settings e.g. settings/fraudDetector/events
+    # volumes:
+    #   - ./docker/config:/app/config:ro
+    depends_on:
+      fraud-store:
+        condition: service_healthy
+
+  fraud-store:
+    image: redis:7-alpine
+    restart: unless-stopped
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+volumes:
+  redis-data:

@@ -7,6 +7,7 @@ import { DetectEvent, FraudDetectorService, validateDetectEvent } from './FraudD
 import { ObservationStorage } from './ObservationStorage';
 import { RedisObservationAdapter } from './RedisObservationAdapter';
 import { errorObserver } from './errorObserver';
+import { useNoopDataAdapter } from './NoopDataAdapter';
 
 /**
  * A standalone application class for the fraud detector, extending the ExpressDataApplication.
@@ -17,6 +18,8 @@ class DetectorStandaloneApplication extends ExpressDataApplication {
 
     constructor(configPathOrSource?: string | unknown) {
         super(configPathOrSource);
+        // the application does not use a database, but data contexts close their data adapter when a request ends
+        useNoopDataAdapter(this);
         if (this.hasStrategy(ObservationStorage) === false) {
             this.useStrategy(ObservationStorage, RedisObservationAdapter);
         }
