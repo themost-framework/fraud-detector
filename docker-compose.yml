@@ -7,6 +7,7 @@ services:
       HOST: ${HOST:-0.0.0.0}
       PORT: ${PORT:-3000}
       CONFIG_PATH: /app/config
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?set REDIS_PASSWORD e.g. in .env}
     # the image contains docker/config/app.json; mount a directory to override settings e.g. settings/fraudDetector/events
     # volumes:
     #   - ./docker/config:/app/config:ro
@@ -17,6 +18,12 @@ services:
   fraud-store:
     image: redis:7-alpine
     restart: unless-stopped
+    # the password comes from the environment, so it is not part of the image command (docker inspect)
+    command: ["sh", "-c", "exec redis-server --requirepass \"$$REDIS_PASSWORD\""]
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?set REDIS_PASSWORD e.g. in .env}
+      # redis-cli reads the password of the health check from REDISCLI_AUTH
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?set REDIS_PASSWORD e.g. in .env}
     volumes:
       - redis-data:/data
     healthcheck:

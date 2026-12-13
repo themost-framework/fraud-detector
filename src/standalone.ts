@@ -1,5 +1,6 @@
 import path from 'path';
 import minimist from 'minimist';
+import { ConfigurationBase } from '@themost/common';
 import { DetectorStandaloneApplication } from './DetectorStandaloneApplication';
 
 // usage: standalone [--port|-p <port>] [--host|-h <host>] [--config|-c <config directory>]
@@ -26,7 +27,13 @@ const host: string = argv.host;
 // the directory of app.json or app.<NODE_ENV>.json e.g. settings/fraudDetector/redis
 const configPath: string | undefined = argv.config ? path.resolve(argv.config) : undefined;
 
-const application = new DetectorStandaloneApplication(configPath);
+// load the configuration, and apply environment variables e.g. REDIS_PASSWORD
+// before the application connects to redis
+const configuration = new ConfigurationBase(configPath);
+if (process.env.REDIS_PASSWORD) {
+    configuration.setSourceAt('settings/fraudDetector/redis/password', process.env.REDIS_PASSWORD);
+}
+const application = new DetectorStandaloneApplication(configuration.getSource());
 const app = DetectorStandaloneApplication.newContainer(application);
 
 app.listen(port, host, () => {
