@@ -8,7 +8,7 @@
             "events": [
                 {
                     "name": "not_found",
-                    "expected": 3,
+                    "expected": 4,
                     "when": 404,
                     "status": 429,
                     "message": "Too many requests to missing resources",
@@ -16,7 +16,7 @@
                 },
                 {
                     "name": "forbidden",
-                    "expected": 1,
+                    "expected": 4,
                     "when": [401, 403],
                     "status": 429,
                     "message": "Too many forbidden requests",
@@ -24,12 +24,20 @@
                 },
                 {
                     "name": "bad_request",
-                    "expected": 1,
+                    "expected": 6,
                     "when": 400,
                     "status": 429,
                     "message": "Too many invalid requests",
-                    "ttl": "3m"
-                }
+                    "ttl": "10m"
+                },
+                {
+                    "name": "moved_permanently",
+                    "expected": 4,
+                    "when": 301,
+                    "status": 429,
+                    "message": "Too many moved permanently requests",
+                    "ttl": "10m"
+                },
             ]
         }
     }
