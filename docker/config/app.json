@@ -37,7 +37,7 @@
                     "status": 429,
                     "message": "Too many moved permanently requests",
                     "ttl": "10m"
-                },
+                }
             ]
         }
     }
